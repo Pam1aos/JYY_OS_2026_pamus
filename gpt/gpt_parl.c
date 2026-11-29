@@ -94,6 +94,7 @@ typedef struct {
 	int B;int T;int C;int OC;
 } ThreadArg;
 
+static ThreadArg th_args[THREAD_NUM];
 
 
 static void calc_one_block(int start_row, int start_col,ThreadArg* ta){
@@ -126,17 +127,19 @@ static void calc_one_block(int start_row, int start_col,ThreadArg* ta){
 
 }
 
-void *block_worker(void *arg){
-	ThreadArg *ta = (ThreadArg*)arg;
+void *block_worker(void *arg) {
+
+
+	ThreadArg *ta = (ThreadArg *) arg;
 
 	for (int i = 0; i < ta->B; ++i) {
 		for (int j = 0; j < ta->T; ++j) {
-			calc_one_block(i,j,ta);
+			calc_one_block(i, j, ta);
 		}
 	}
 
 	return NULL;
-
+}
 //	int tile_b = 1;
 //	int tile_t = 2;
 //
@@ -163,7 +166,7 @@ void *block_worker(void *arg){
 		float* inp, float* weight, float* bias,
 		int B, int T, int C, int OC);
 	}*/
-}
+//}
 
 
 
@@ -181,8 +184,8 @@ void matmul_forward(float* out,
 //
 //	int total = block_x*block_y;
 
-	pthread_t tids[THREAD_NUM];
-	ThreadArg args[THREAD_NUM];
+//	pthread_t tids[THREAD_NUM];
+//	ThreadArg args[THREAD_NUM];
 
 	for(int i=0;i<THREAD_NUM;i++){
 //		int start = i*seg;
@@ -203,12 +206,12 @@ void matmul_forward(float* out,
 
 //		arg[i]->start_bid = i*seg;
 //		arg[i]->end_bid = (i==total)?total :(i+1)*seg;
-		pthread_create(&tids[i],NULL, block_worker,&args[i]);
+//		pthread_create(&tids[i],NULL, block_worker,&args[i]);
 	}
 
-	for (int i = 0; i < THREAD_NUM; ++i) {
-		pthread_join(tids[i],NULL);
-	}
+//	for (int i = 0; i < THREAD_NUM; ++i) {
+//		pthread_join(tids[i],NULL);
+//	}
 
 }
 
@@ -620,7 +623,26 @@ void gpt2_forward(GPT2 *model, int* inputs, int B, int T) {
     ActivationTensors acts = model->acts;
     float* residual;
     encoder_forward(acts.encoded, inputs, params.wte, params.wpe, B, T, C); // encoding goes into residual[0]
-    for (int l = 0; l < L; l++) {
+
+	//creat thread
+	pthread_t tids[THREAD_NUM];
+
+	for(int i=0;i<THREAD_NUM;i++){
+		args[i].start_bid = 0;
+		args[i].end_bid = 0;
+		args[i].out = 0.0;
+		args[i].inp = 0.0;
+		args[i].weight = 0.0;
+		args[i].bias = 0.0;
+		args[i].B = 0;
+		args[i].T = 0;
+		args[i].C = 0;
+		args[i].OC = 0;
+		pthread_create(&tids[i],NULL, block_worker,&th_args[i]);
+	}
+
+
+	for (int l = 0; l < L; l++) {
 
         residual = l == 0 ? acts.encoded : acts.residual3 + (l-1) * B * T * C;
 
@@ -658,19 +680,37 @@ void gpt2_forward(GPT2 *model, int* inputs, int B, int T) {
 
         // now do the forward pass
         layernorm_forward(l_ln1, l_ln1_mean, l_ln1_rstd, residual, l_ln1w, l_ln1b, B, T, C);
-        matmul_forward(l_qkv, l_ln1, l_qkvw, l_qkvb, B, T, C, 3*C);
+
+		//
+
+		matmul_forward(l_qkv, l_ln1, l_qkvw, l_qkvb, B, T, C, 3*C);
+
         attention_forward(l_atty, l_preatt, l_att, l_qkv, B, T, C, NH);
+
+		//
         matmul_forward(l_attproj, l_atty, l_attprojw, l_attprojb, B, T, C, C);
         residual_forward(l_residual2, residual, l_attproj, B*T*C);
         layernorm_forward(l_ln2, l_ln2_mean, l_ln2_rstd, l_residual2, l_ln2w, l_ln2b, B, T, C);
+
+		//
         matmul_forward(l_fch, l_ln2, l_fcw, l_fcb, B, T, C, 4*C);
         gelu_forward(l_fch_gelu, l_fch, B*T*4*C);
+
+		//
         matmul_forward(l_fcproj, l_fch_gelu, l_fcprojw, l_fcprojb, B, T, 4*C, C);
         residual_forward(l_residual3, l_residual2, l_fcproj, B*T*C);
     }
     residual = acts.residual3 + (L-1) * B * T * C; // last residual is in residual3
     layernorm_forward(acts.lnf, acts.lnf_mean, acts.lnf_rstd, residual, params.lnfw, params.lnfb, B, T, C);
+
+	//
     matmul_forward(acts.logits, acts.lnf, params.wte, NULL, B, T, C, V);
+
+	for (int i = 0; i < THREAD_NUM; ++i) {
+		pthread_join(tids[i],NULL);
+	}
+
+	//release thread
     softmax_forward(acts.probs, acts.logits, B, T, V);
 }
 

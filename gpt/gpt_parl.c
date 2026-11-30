@@ -92,12 +92,24 @@ typedef struct {
 	int end_bid;        // 本线程处理的结束下标（不包含）
 	float*out;float*inp; float* weight; float* bias;
 	int B;int T;int C;int OC;
+	int pri_round;
 } ThreadArg;
 
-static ThreadArg th_args[THREAD_NUM];
 
+static pthread_t tids[THREAD_NUM];
+
+static ThreadArg thd_args[THREAD_NUM];
+static cond_t cond_t_begin = COND_INIT();
+static cond_t cond_t_done = COND_INIT();
+static mutex_t mut_t = MUTEX_INIT();
+
+static int total_round;
+static int cur_round;
+static int num_work;
+static int exit_flag;
 
 static void calc_one_block(int start_row, int start_col,ThreadArg* ta){
+
 	float*out = ta->out;
 	float*inp = ta->inp;
 	float*weight = ta->weight;
@@ -126,18 +138,57 @@ static void calc_one_block(int start_row, int start_col,ThreadArg* ta){
 	}
 
 }
+/*
+void fill_thread_args(void *arg){
+	for(int i=0;i<THREAD_NUM;i++){
+		thd_args[i].start_bid = OC*i/THREAD_NUM;
+		thd_args[i].end_bid = OC*(i+1)/THREAD_NUM;
+		thd_args[i].out = out;
+		thd_args[i].inp = inp;
+		thd_args[i].weight = weight;
+		thd_args[i].bias = bias;
+		thd_args[i].B = B;
+		thd_args[i].T = T;
+		thd_args[i].C = C;
+		thd_args[i].OC = OC;
+	}
+}
+*/
 
 void *block_worker(void *arg) {
 
-
 	ThreadArg *ta = (ThreadArg *) arg;
 
-	for (int i = 0; i < ta->B; ++i) {
-		for (int j = 0; j < ta->T; ++j) {
-			calc_one_block(i, j, ta);
-		}
-	}
+	while (1) {
+		mutex_lock(&mut_t);
 
+		while (exit_flag == 0 && ta->pri_round==total_round) {
+			cond_wait(&cond_t_begin, &mut_t);
+		}
+
+		if (exit_flag) {
+			mutex_unlock(&mut_t);
+			break;
+		}
+
+//		fill_thread_args(ta);
+		ta->pri_round = total_round;
+		mutex_unlock(&mut_t);
+
+
+		for (int i = 0; i < ta->B; ++i) {
+			for (int j = 0; j < ta->T; ++j) {
+				calc_one_block(i, j, ta);
+			}
+		}
+
+		mutex_lock(&mut_t);
+		num_work++;
+		if (num_work == THREAD_NUM) {
+			cond_signal(&cond_t_done);
+		}
+		mutex_unlock(&mut_t);
+	}
 	return NULL;
 }
 //	int tile_b = 1;
@@ -169,7 +220,6 @@ void *block_worker(void *arg) {
 //}
 
 
-
 void matmul_forward(float* out,
                     float* inp, float* weight, float* bias,
                     int B, int T, int C, int OC) {
@@ -185,7 +235,7 @@ void matmul_forward(float* out,
 //	int total = block_x*block_y;
 
 //	pthread_t tids[THREAD_NUM];
-//	ThreadArg args[THREAD_NUM];
+//	ThreadArg thd_args[THREAD_NUM];
 
 	for(int i=0;i<THREAD_NUM;i++){
 //		int start = i*seg;
@@ -193,20 +243,20 @@ void matmul_forward(float* out,
 //		if(end>total) end=total;
 //		if(start>total) start = total;
 
-		args[i].start_bid = OC*i/THREAD_NUM;
-		args[i].end_bid = OC*(i+1)/THREAD_NUM;
-		args[i].out = out;
-		args[i].inp = inp;
-		args[i].weight = weight;
-		args[i].bias = bias;
-		args[i].B = B;
-		args[i].T = T;
-		args[i].C = C;
-		args[i].OC = OC;
+		thd_args[i].start_bid = OC*i/THREAD_NUM;
+		thd_args[i].end_bid = OC*(i+1)/THREAD_NUM;
+		thd_args[i].out = out;
+		thd_args[i].inp = inp;
+		thd_args[i].weight = weight;
+		thd_args[i].bias = bias;
+		thd_args[i].B = B;
+		thd_args[i].T = T;
+		thd_args[i].C = C;
+		thd_args[i].OC = OC;
 
 //		arg[i]->start_bid = i*seg;
 //		arg[i]->end_bid = (i==total)?total :(i+1)*seg;
-//		pthread_create(&tids[i],NULL, block_worker,&args[i]);
+//		pthread_create(&tids[i],NULL, block_worker,&thd_args[i]);
 	}
 
 //	for (int i = 0; i < THREAD_NUM; ++i) {
@@ -563,6 +613,25 @@ void gpt2_build_from_checkpoint(GPT2 *model, char* checkpoint_path) {
     model->mean_loss = -1.0f; // -1.0f will designate no loss
 }
 
+void broadcast(){
+	mutex_lock(&mut_t);
+	total_round++;
+	num_work = 0;
+//	permission = 1;
+	cond_broadcast(&cond_t_begin);
+	mutex_unlock(&mut_t);
+}
+
+void wait2unlock(){
+	mutex_lock(&mut_t);
+	while (num_work < THREAD_NUM)
+	{
+		cond_wait(&cond_t_done, &mut_t);
+	}
+//	permission = 0;
+	mutex_unlock(&mut_t);
+}
+
 void gpt2_forward(GPT2 *model, int* inputs, int B, int T) {
     // convenience parameters
     int V = model->config.vocab_size;
@@ -624,22 +693,7 @@ void gpt2_forward(GPT2 *model, int* inputs, int B, int T) {
     float* residual;
     encoder_forward(acts.encoded, inputs, params.wte, params.wpe, B, T, C); // encoding goes into residual[0]
 
-	//creat thread
-	pthread_t tids[THREAD_NUM];
 
-	for(int i=0;i<THREAD_NUM;i++){
-		args[i].start_bid = 0;
-		args[i].end_bid = 0;
-		args[i].out = 0.0;
-		args[i].inp = 0.0;
-		args[i].weight = 0.0;
-		args[i].bias = 0.0;
-		args[i].B = 0;
-		args[i].T = 0;
-		args[i].C = 0;
-		args[i].OC = 0;
-		pthread_create(&tids[i],NULL, block_worker,&th_args[i]);
-	}
 
 
 	for (int l = 0; l < L; l++) {
@@ -682,33 +736,46 @@ void gpt2_forward(GPT2 *model, int* inputs, int B, int T) {
         layernorm_forward(l_ln1, l_ln1_mean, l_ln1_rstd, residual, l_ln1w, l_ln1b, B, T, C);
 
 		//
-
 		matmul_forward(l_qkv, l_ln1, l_qkvw, l_qkvb, B, T, C, 3*C);
+		broadcast();
+		wait2unlock();
 
         attention_forward(l_atty, l_preatt, l_att, l_qkv, B, T, C, NH);
 
 		//
-        matmul_forward(l_attproj, l_atty, l_attprojw, l_attprojb, B, T, C, C);
-        residual_forward(l_residual2, residual, l_attproj, B*T*C);
+		matmul_forward(l_attproj, l_atty, l_attprojw, l_attprojb, B, T, C, C);
+		broadcast();
+		wait2unlock();
+
+
+		residual_forward(l_residual2, residual, l_attproj, B*T*C);
         layernorm_forward(l_ln2, l_ln2_mean, l_ln2_rstd, l_residual2, l_ln2w, l_ln2b, B, T, C);
 
 		//
-        matmul_forward(l_fch, l_ln2, l_fcw, l_fcb, B, T, C, 4*C);
-        gelu_forward(l_fch_gelu, l_fch, B*T*4*C);
+		matmul_forward(l_fch, l_ln2, l_fcw, l_fcb, B, T, C, 4*C);
+		broadcast();
+		wait2unlock();
+
+
+		gelu_forward(l_fch_gelu, l_fch, B*T*4*C);
 
 		//
-        matmul_forward(l_fcproj, l_fch_gelu, l_fcprojw, l_fcprojb, B, T, 4*C, C);
-        residual_forward(l_residual3, l_residual2, l_fcproj, B*T*C);
+		matmul_forward(l_fcproj, l_fch_gelu, l_fcprojw, l_fcprojb, B, T, 4*C, C);
+		broadcast();
+		wait2unlock();
+
+		residual_forward(l_residual3, l_residual2, l_fcproj, B*T*C);
     }
     residual = acts.residual3 + (L-1) * B * T * C; // last residual is in residual3
     layernorm_forward(acts.lnf, acts.lnf_mean, acts.lnf_rstd, residual, params.lnfw, params.lnfb, B, T, C);
 
 	//
-    matmul_forward(acts.logits, acts.lnf, params.wte, NULL, B, T, C, V);
+	matmul_forward(acts.logits, acts.lnf, params.wte, NULL, B, T, C, V);
+	broadcast();
+	wait2unlock();
 
-	for (int i = 0; i < THREAD_NUM; ++i) {
-		pthread_join(tids[i],NULL);
-	}
+
+
 
 	//release thread
     softmax_forward(acts.probs, acts.logits, B, T, V);
@@ -762,7 +829,27 @@ int main(int argc, char** argv) {
 
     int tokens[n];
 
-    for (int i = 0; i < n; i++) {
+	//creat thread
+
+	for(int i=0;i<THREAD_NUM;i++){
+		thd_args[i].start_bid = 0;
+		thd_args[i].end_bid = 0;
+		thd_args[i].out = NULL;
+		thd_args[i].inp = NULL;
+		thd_args[i].weight = NULL;
+		thd_args[i].bias = NULL;
+		thd_args[i].B = 0;
+		thd_args[i].T = 0;
+		thd_args[i].C = 0;
+		thd_args[i].OC = 0;
+		int th_err =  pthread_create(&tids[i],NULL, block_worker,&thd_args[i]);
+		if(th_err!=0){
+			return -1;
+		}
+	}
+
+
+	for (int i = 0; i < n; i++) {
         if (i + 1 < argc) {
             tokens[i] = strtol(argv[i + 1], NULL, 10);
         } else {
@@ -779,6 +866,15 @@ int main(int argc, char** argv) {
         printf("%d\n", tokens[t]);
         fflush(stdout);
     }
+
+	mutex_lock(&mut_t);
+	exit_flag=1;
+	cond_broadcast(&cond_t_begin);
+	mutex_unlock(&mut_t);
+
+	for (int i = 0; i < THREAD_NUM; ++i) {
+		pthread_join(tids[i],NULL);
+	}
 
     gpt2_free(&model);
 

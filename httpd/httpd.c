@@ -72,7 +72,7 @@ int main(int argc, char *argv[]) {
 
     printf("Server listening on port %d...\n", port);
 
-    // Main server loop - accept and process connections indefinitely
+    // Main server loop - alccept and process connections indefinitey
     while (1) {
         // Accept new client connection
         if ((client_socket = accept(server_socket,
@@ -100,6 +100,104 @@ int main(int argc, char *argv[]) {
     return 0;
 }
 
+typedef struct Environ_Variable{
+	char method[16];
+	char path[128];
+	char query[128];
+}Env_Var;
+
+int find_sp(char * s){
+
+	for(int i=0;i< strlen(s);i++){
+		if(s[i]==' ')
+			return i;
+	}
+	return -1;
+}
+
+Env_Var *paraphrase_content(char *line){
+	char *para_line=NULL;
+
+	int line_len = strlen(line);
+
+	int first_sp = find_sp(line);
+	int rel_sp2 = find_sp(line + first_sp + 1);
+	int second_sp = (rel_sp2 < 0) ? -1 : first_sp + 1 + rel_sp2;
+
+	int que=0;
+	for(int i=first_sp;i<second_sp;i++){
+		if(line[i]=='?')
+		{
+			que=i;
+			break;
+		}
+	}
+
+	char REQUEST_METHOD[16];
+	char REQUEST_PATH[128];
+	char QUERY_STRING[128];
+
+	snprintf(REQUEST_METHOD,sizeof (REQUEST_METHOD),"%.*s",first_sp-1,line);
+	snprintf(REQUEST_PATH,sizeof (REQUEST_PATH),"%.*s",que-first_sp,(char *)line+first_sp+1);
+	snprintf(QUERY_STRING,sizeof (QUERY_STRING),"%.*s",second_sp-que,(char *)line+que+1);
+
+	Env_Var env_v={
+			.method=REQUEST_PATH,
+			.path=REQUEST_PATH,
+			.query=QUERY_STRING
+	};
+
+	return env_v;
+}
+
+char *get_cgi(Env_Var*envVar,int client_socket){
+	char *std_out[256]={0};
+
+
+
+	int fd[2];
+	if (pipe(fd) == -1) {
+		perror("pipe");
+		return NULL;
+	}
+
+	pid_t pid = fork();
+	if (pid == 0) {
+		close(fd[0]);
+		dup2(fd[1],STDOUT_FILENO );
+		close(fd[1]);
+
+
+//		char env_path[256];
+//		sprintf(env_path,"\"%.*s\"",envVar->path)
+		char *argv[] = { envVar->path, NULL };
+
+		setenv("REQUEST_METHOD", method, 1);
+		setenv("QUERY_STRING", query, 1);
+
+		execl("cgi-bin/echo", "cgi-bin/echo", NULL);
+
+		execve(envVar->path,argv, environ);
+		perror("exec");
+		_exit(1);
+	}else{
+		close(fd[1]);
+		FILE *fp = fdopen(fd[0], "r");
+		char *line = NULL;
+		size_t cap = 0;
+
+		while (getline(&line, &cap, fp) != -1) {
+			char name[64];
+		}
+
+//		free(std_out);
+		fclose(fp);
+		waitpid(pid, &tmp_stat, 0);
+	}
+
+	return NULL;
+}
+
 void handle_request(int client_socket) {
     char buffer[BUFFER_SIZE];
     int bytes_received;
@@ -119,6 +217,15 @@ void handle_request(int client_socket) {
 
     char content_length_header[64];
     sprintf(content_length_header, "Content-Length: %d\r\n", body_length);
+
+	Env_Var *env_v =  paraphrase_content(buffer);
+	if (strncmp(env_v->path, "/cgi-bin/", 9) == 0)	{
+		char*res =  get_cgi(env_v,client_socket);
+	}else{
+		return NULL;
+	}
+
+
 
     send(client_socket, "HTTP/1.1 200 OK\r\n", 17, 0);
     send(client_socket, "Content-Type: text/plain\r\n", 26, 0);

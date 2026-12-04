@@ -18,6 +18,7 @@
 #define BUFFER_SIZE 4096
 #define MAX_PATH_LENGTH 1024
 #define DEFAULT_PORT 8080
+#define THREAD_NUM 4
 
 // Revise this.
 void handle_request(int client_socket);
@@ -106,6 +107,12 @@ typedef struct Environ_Variable{
 	char query[128];
 }Env_Var;
 
+typedef struct ToCus_Info{
+	int status_code;
+	char* info;
+	size_t info_len;
+}Toc_info;
+
 int find_sp(char * s){
 
 	for(int i=0;i< strlen(s);i++){
@@ -115,7 +122,7 @@ int find_sp(char * s){
 	return -1;
 }
 
-Env_Var *paraphrase_content(char *line){
+void paraphrase_env(char *line,Env_Var *envVar){
 	char *para_line=NULL;
 
 	int line_len = strlen(line);
@@ -124,7 +131,7 @@ Env_Var *paraphrase_content(char *line){
 	int rel_sp2 = find_sp(line + first_sp + 1);
 	int second_sp = (rel_sp2 < 0) ? -1 : first_sp + 1 + rel_sp2;
 
-	int que=0;
+	int que=-1;
 	for(int i=first_sp;i<second_sp;i++){
 		if(line[i]=='?')
 		{
@@ -133,9 +140,25 @@ Env_Var *paraphrase_content(char *line){
 		}
 	}
 
-	char REQUEST_METHOD[16];
-	char REQUEST_PATH[128];
-	char QUERY_STRING[128];
+	int path_end = (que >= 0) ? que : second_sp;
+
+	snprintf(envVar->method, sizeof(envVar->method),
+			 "%.*s", first_sp, line);
+
+	snprintf(envVar->path, sizeof(envVar->path),
+			 "%.*s", path_end - (first_sp + 1),
+			 line + first_sp + 1);
+
+	snprintf(envVar->query, sizeof(envVar->query),
+			 "%.*s", (que >= 0) ? second_sp - (que + 1) : 0,
+			 (que >= 0) ? line + que + 1 : "");
+
+	return ;
+
+	/*
+	char &REQUEST_METHOD=envVar->method;
+	char &REQUEST_PATH=envVar->path;
+	char &QUERY_STRING=envVar->query;
 
 	snprintf(REQUEST_METHOD,sizeof (REQUEST_METHOD),"%.*s",first_sp-1,line);
 	snprintf(REQUEST_PATH,sizeof (REQUEST_PATH),"%.*s",que-first_sp,(char *)line+first_sp+1);
@@ -148,20 +171,137 @@ Env_Var *paraphrase_content(char *line){
 	};
 
 	return env_v;
+	 */
 }
 
-char *get_cgi(Env_Var*envVar,int client_socket){
-	char *std_out[256]={0};
+int parse_cgi_status(const char *line){
+	if(strncmp(line,"HTTP/",5)!=0){
+		return 200;
+	}
 
+	const char *res = strchr(line,' ');
+	if(!res){
+		return 200;
+	}
 
+	return atoi(res+1);
+
+}
+
+int get_cgi(Env_Var*envVar,Toc_info*tocInfo){
+	tocInfo->status_code=200;
+	tocInfo->info=NULL;
+	tocInfo->info_len=0;
 
 	int fd[2];
 	if (pipe(fd) == -1) {
+		tocInfo->status_code=500;
 		perror("pipe");
-		return NULL;
+		return -1;
+	}
+
+	char script[256];
+	snprintf(script,sizeof (script),"cgi-bin/%s",envVar->path+9);
+
+	if(access(script,X_OK)!=0){
+		tocInfo->status_code=404;
+		return -1;
 	}
 
 	pid_t pid = fork();
+	if(pid<0){
+		tocInfo->status_code=500;
+		return -1;
+	}
+	if (pid == 0) {
+		close(fd[0]);
+		dup2(fd[1],STDOUT_FILENO );
+		close(fd[1]);
+
+		char *argv[] = { envVar->path, NULL };
+
+		setenv("REQUEST_METHOD", envVar->method, 1);
+		setenv("QUERY_STRING", envVar->query, 1);
+
+		if(execl(script,argv, NULL)!=0){
+			tocInfo->status_code=500;
+			perror("execl");
+			_exit(1);
+		};
+		_exit(1);
+	}
+
+	close(fd[1]);
+
+	char *buf= malloc(1024*1024 + 1);
+	size_t len=0;
+	size_t n;
+	while ((n==read(fd[0],buf+len,sizeof (buf)-len-1))>0) {
+		len+=(size_t)n;
+
+		if(len==sizeof (buf)-1){
+			tocInfo->status_code=500;
+			close(fd[0]	);
+			waitpid(pid,NULL,0);
+			free(buf);
+			return -1;
+		}
+	}
+	close(fd[0]);
+	buf[len]='\0';
+
+	tocInfo->info_len = buf;
+	tocInfo->info_len = len;
+
+
+//	int flag=1;
+
+//	while (getline(&line, &cap, fp) != -1) {
+//		if(flag){
+//			tocInfo->status_code = parse_cgi_status(line);
+//			flag=0;
+//		}
+//	}
+
+	int status;
+	waitpid(pid, &status, 0);
+
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+		tocInfo->status_code = 500;
+		free(buf);
+		return -1;
+	}
+
+	free(buf);
+	return  -1;
+
+}
+
+/*
+int get_cgi(Env_Var*envVar,int client_socket,Toc_info* tocInfo){
+
+	int status_code=200;
+
+	int fd[2];
+	if (pipe(fd) == -1) {
+		status_code=500;
+		perror("pipe");
+		return status_code;
+	}
+
+	char script[256];
+	snprintf(script,sizeof (script),"cgi-bin/%s",envVar->path+9);
+
+	if(access(script,X_OK)!=0){
+		status_code=404;
+		return status_code;
+	}
+
+	pid_t pid = fork();
+	if(pid<0){
+		status_code=500;
+		return status_code;
+	}
 	if (pid == 0) {
 		close(fd[0]);
 		dup2(fd[1],STDOUT_FILENO );
@@ -172,37 +312,83 @@ char *get_cgi(Env_Var*envVar,int client_socket){
 //		sprintf(env_path,"\"%.*s\"",envVar->path)
 		char *argv[] = { envVar->path, NULL };
 
-		setenv("REQUEST_METHOD", method, 1);
-		setenv("QUERY_STRING", query, 1);
+		setenv("REQUEST_METHOD", envVar->method, 1);
+		setenv("QUERY_STRING", envVar->query, 1);
 
-		execl("cgi-bin/echo", "cgi-bin/echo", NULL);
-
-		execve(envVar->path,argv, environ);
-		perror("exec");
+		if(execl(script,argv, NULL)!=0){
+			status_code=500;
+			perror("execl");
+			_exit(1);
+		};
+//		execve(envVar->path,argv, environ);
 		_exit(1);
-	}else{
-		close(fd[1]);
-		FILE *fp = fdopen(fd[0], "r");
-		char *line = NULL;
-		size_t cap = 0;
-
-		while (getline(&line, &cap, fp) != -1) {
-			char name[64];
-		}
-
-//		free(std_out);
-		fclose(fp);
-		waitpid(pid, &tmp_stat, 0);
 	}
 
-	return NULL;
+	close(fd[1]);
+	FILE *fp = fdopen(fd[0], "r");
+	if(fp==NULL){
+		status_code=500;
+		return status_code;
+	}
+
+	char *line = NULL;
+	size_t cap = 0;
+	int flag=1;
+
+	while (getline(&line, &cap, fp) != -1) {
+		if(flag){
+			status_code = parse_cgi_status(line);
+			flag=0;
+		}
+		send(client_socket,line, strlen(line),0);
+	}
+
+	int status;
+//		free(std_out);
+	waitpid(pid, &status, 0);
+
+
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+		status_code = 500;
+		free(line);
+		fclose(fp);
+		return status_code;
+	}
+
+	free(line);
+	fclose(fp);
+	return  status_code;
+}*/
+
+void send_message(int client_socket,Toc_info *tocInfo){
+	size_t	offset = 0;
+	size_t len=tocInfo->info_len;
+	while (offset<len){
+		size_t n =send(client_socket,tocInfo->info + offset,len-offset,0);
+		if(n<=0) return;
+		offset+=(size_t)n;
+	}
+
+}
+
+
+void send_error(int client_socket,Toc_info *tocInfo){
+	//200 / 404 / 500
+	switch (tocInfo->status_code) {
+		case 200:
+			break;
+		case 404:
+			break;
+		case 500:
+			break;
+	}
 }
 
 void handle_request(int client_socket) {
     char buffer[BUFFER_SIZE];
     int bytes_received;
 
-    // Read request
+	// Read request
     bytes_received = recv(client_socket, buffer, BUFFER_SIZE - 1, 0);
     if (bytes_received <= 0) {
         return;
@@ -218,22 +404,37 @@ void handle_request(int client_socket) {
     char content_length_header[64];
     sprintf(content_length_header, "Content-Length: %d\r\n", body_length);
 
-	Env_Var *env_v =  paraphrase_content(buffer);
+	Env_Var env_base;
+	Env_Var *env_v =env_base;
+	paraphrase_env(buffer,env_v);
+
+	Toc_info tocInfo = {
+			.status_code =500, .info=NULL,.info_len = 0
+	};
+
 	if (strncmp(env_v->path, "/cgi-bin/", 9) == 0)	{
-		char*res =  get_cgi(env_v,client_socket);
+		int flag =  get_cgi(env_v,,tocInfo);
+		if(flag==0){
+			send_message(client_socket,tocInfo);
+		}else{
+			send_error(client_socket,tocInfo);
+		}
 	}else{
-		return NULL;
+		tocInfo.status_code=500;
+		send_error(client_socket,tocInfo);
 	}
 
+	log_request(env_v->method,env_v->path,tocInfo.status_code);
 
 
-    send(client_socket, "HTTP/1.1 200 OK\r\n", 17, 0);
+	send(client_socket, "HTTP/1.1 200 OK\r\n", 17, 0);
     send(client_socket, "Content-Type: text/plain\r\n", 26, 0);
     send(client_socket, content_length_header, strlen(content_length_header), 0);
     send(client_socket, "Connection: close\r\n", 19, 0);
     send(client_socket, "\r\n", 2, 0);
     send(client_socket, response_body, body_length, 0);
 
+	free(tocInfo.info);
     // Close the connection
     close(client_socket);
 }

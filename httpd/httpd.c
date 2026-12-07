@@ -223,7 +223,7 @@ int get_cgi(Env_Var*envVar,Toc_info*tocInfo){
 		setenv("REQUEST_METHOD", envVar->method, 1);
 		setenv("QUERY_STRING", envVar->query, 1);
 
-		if(execl(script,argv, NULL)!=0){
+		if(execl(script,&argv, NULL)!=0){
 			tocInfo->status_code=500;
 			perror("execl");
 			_exit(1);
@@ -235,8 +235,8 @@ int get_cgi(Env_Var*envVar,Toc_info*tocInfo){
 
 	char *buf= malloc(1024*1024 + 1);
 	size_t len=0;
-	size_t n;
-	while ((n==read(fd[0],buf+len,sizeof (buf)-len-1))>0) {
+	ssize_t n;
+	while ((n=read(fd[0],buf+len,sizeof (buf)-len-1))>0) {
 		len+=(size_t)n;
 
 		if(len==sizeof (buf)-1){
@@ -250,7 +250,7 @@ int get_cgi(Env_Var*envVar,Toc_info*tocInfo){
 	close(fd[0]);
 	buf[len]='\0';
 
-	tocInfo->info_len = buf;
+	tocInfo->info = buf;
 	tocInfo->info_len = len;
 
 
@@ -262,6 +262,16 @@ int get_cgi(Env_Var*envVar,Toc_info*tocInfo){
 //			flag=0;
 //		}
 //	}
+
+	char *nl = strpbrk(buf, "\r\n");
+	size_t first_len = nl ? (size_t)(nl - buf) : len;
+
+	char first_line[128];
+	snprintf(first_line, sizeof(first_line), "%.*s",
+			 (int)first_len, buf);
+
+	tocInfo->status_code = parse_cgi_status(first_line);
+
 
 	int status;
 	waitpid(pid, &status, 0);
@@ -360,28 +370,83 @@ int get_cgi(Env_Var*envVar,int client_socket,Toc_info* tocInfo){
 	return  status_code;
 }*/
 
-void send_message(int client_socket,Toc_info *tocInfo){
+
+
+static int send_all(int client_socket,const char *buf,size_t len){
 	size_t	offset = 0;
-	size_t len=tocInfo->info_len;
+//	size_t len=tocInfo->info_len;
 	while (offset<len){
-		size_t n =send(client_socket,tocInfo->info + offset,len-offset,0);
-		if(n<=0) return;
+		ssize_t n =send(client_socket,len + offset,len-offset,0);
+		if(n<=0) return -1;
 		offset+=(size_t)n;
 	}
 
+	return 0;
+}
+
+static int send_message(int client_socket,Toc_info*tocInfo){
+	if(tocInfo->info==NULL &&tocInfo->info_len>0){
+		return -1;
+	}
+
+	return send_all(client_socket,tocInfo->info,tocInfo->info_len);
 }
 
 
-void send_error(int client_socket,Toc_info *tocInfo){
+const char* error_message(int status_code){
 	//200 / 404 / 500
-	switch (tocInfo->status_code) {
+	switch (status_code) {
 		case 200:
-			break;
+			return "OK";
+		case 400:
+			return "Bad Request";
+		case 403:
+			return "Forbidden";
 		case 404:
-			break;
+			return "Not Found";
+		case 405:
+			return "Method Not Allowed";
 		case 500:
-			break;
+			return "Internal Server Error";
+		default:
+			return "Error";
 	}
+}
+
+
+
+static int send_error(int client_socket,Toc_info *tocInfo){
+	//200 / 404 / 500
+	int code = tocInfo->status_code;
+	const char *reason = error_message(code);
+	char body[128];
+	int body_n= snprintf(body,sizeof (body),"%d %s\n",tocInfo->status_code,reason);
+	if(body_n<0 || body_n>=(int )sizeof (body))
+		return -1;
+
+	char header[1024];
+	int header_n = snprintf(header,sizeof (header),"HTTP/1.1 %d %s\r\n"
+													"Content-Type:text/palin; charset =UTF-8\r\n"
+													"Content-Length: %d\r\n"
+													"Connection: close\r\n"
+													"\r\n",
+													code,reason, body_n);
+
+//	if(send_message(client_socket,header,(size_t)header_n)<0))
+//		return -1;
+//
+//	if(send_message(client_socket,body,(size_t)body_n)<0)
+//		return -1;
+
+	if(header_n<0 ||header_n>=(int )sizeof (header)){
+		return -1;
+	}
+
+	if(send_all(client_socket,tocInfo->info,tocInfo->info_len))<0){
+		return -1;
+	}
+
+	return send_all(client_socket,tocInfo->info,tocInfo->info_len);
 }
 
 void handle_request(int client_socket) {
@@ -395,7 +460,7 @@ void handle_request(int client_socket) {
     }
     buffer[bytes_received] = '\0';
 
-    printf("Got a new request:\n%s\n", buffer);
+//    printf("Got a new request:\n%s\n", buffer);
 
     // Send "Under construction" response
     const char *response_body = "Under construction";
@@ -405,7 +470,7 @@ void handle_request(int client_socket) {
     sprintf(content_length_header, "Content-Length: %d\r\n", body_length);
 
 	Env_Var env_base;
-	Env_Var *env_v =env_base;
+	Env_Var *env_v =&env_base;
 	paraphrase_env(buffer,env_v);
 
 	Toc_info tocInfo = {
@@ -415,24 +480,23 @@ void handle_request(int client_socket) {
 	if (strncmp(env_v->path, "/cgi-bin/", 9) == 0)	{
 		int flag =  get_cgi(env_v,,tocInfo);
 		if(flag==0){
-			send_message(client_socket,tocInfo);
+			send_message(client_socket,&tocInfo);
 		}else{
-			send_error(client_socket,tocInfo);
+			send_error(client_socket,&tocInfo);
 		}
 	}else{
-		tocInfo.status_code=500;
-		send_error(client_socket,tocInfo);
+//		tocInfo.status_code=200;
+
+		send(client_socket, "HTTP/1.1 200 OK\r\n", 17, 0);
+		send(client_socket, "Content-Type: text/plain\r\n", 26, 0);
+		send(client_socket, content_length_header, strlen(content_length_header), 0);
+		send(client_socket, "Connection: close\r\n", 19, 0);
+		send(client_socket, "\r\n", 2, 0);
+		send(client_socket, response_body, body_length, 0);
 	}
 
 	log_request(env_v->method,env_v->path,tocInfo.status_code);
 
-
-	send(client_socket, "HTTP/1.1 200 OK\r\n", 17, 0);
-    send(client_socket, "Content-Type: text/plain\r\n", 26, 0);
-    send(client_socket, content_length_header, strlen(content_length_header), 0);
-    send(client_socket, "Connection: close\r\n", 19, 0);
-    send(client_socket, "\r\n", 2, 0);
-    send(client_socket, response_body, body_length, 0);
 
 	free(tocInfo.info);
     // Close the connection

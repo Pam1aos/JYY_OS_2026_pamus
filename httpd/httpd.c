@@ -204,12 +204,17 @@ int get_cgi(Env_Var*envVar,Toc_info*tocInfo){
 	snprintf(script,sizeof (script),"cgi-bin/%s",envVar->path+9);
 
 	if(access(script,X_OK)!=0){
+		close(fd[0]);
+		close(fd[1]);
 		tocInfo->status_code=404;
 		return -1;
 	}
 
 	pid_t pid = fork();
 	if(pid<0){
+		close(fd[0]);
+		close(fd[1]);
+
 		tocInfo->status_code=500;
 		return -1;
 	}
@@ -223,7 +228,7 @@ int get_cgi(Env_Var*envVar,Toc_info*tocInfo){
 		setenv("REQUEST_METHOD", envVar->method, 1);
 		setenv("QUERY_STRING", envVar->query, 1);
 
-		if(execl(script,&argv, NULL)!=0){
+		if(execl(script,script, NULL)!=0){
 			tocInfo->status_code=500;
 			perror("execl");
 			_exit(1);
@@ -233,14 +238,25 @@ int get_cgi(Env_Var*envVar,Toc_info*tocInfo){
 
 	close(fd[1]);
 
-	char *buf= malloc(1024*1024 + 1);
+	size_t buf_len=1024*1024;
+	char *buf= malloc(buf_len + 1);
+
+	if (!buf) {
+		close(fd[0]);
+		waitpid(pid, NULL, 0);
+		tocInfo->status_code = 500;
+		return -1;
+	}
+
 	size_t len=0;
 	ssize_t n;
-	while ((n=read(fd[0],buf+len,sizeof (buf)-len-1))>0) {
+	while ((n=read(fd[0],buf+len,buf_len-len))>0) {
 		len+=(size_t)n;
 
-		if(len==sizeof (buf)-1){
+		if(len==buf_len){
 			tocInfo->status_code=500;
+			tocInfo->info=NULL;
+			tocInfo->info_len=0;
 			close(fd[0]	);
 			waitpid(pid,NULL,0);
 			free(buf);
@@ -278,12 +294,14 @@ int get_cgi(Env_Var*envVar,Toc_info*tocInfo){
 
 	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
 		tocInfo->status_code = 500;
+		tocInfo->info = NULL;
+		tocInfo->info_len = 0;
 		free(buf);
 		return -1;
 	}
 
-	free(buf);
-	return  -1;
+//	free(buf);
+	return  0;
 
 }
 
@@ -376,7 +394,7 @@ static int send_all(int client_socket,const char *buf,size_t len){
 	size_t	offset = 0;
 //	size_t len=tocInfo->info_len;
 	while (offset<len){
-		ssize_t n =send(client_socket,len + offset,len-offset,0);
+		ssize_t n =send(client_socket,buf + offset,len-offset,0);
 		if(n<=0) return -1;
 		offset+=(size_t)n;
 	}
@@ -426,7 +444,7 @@ static int send_error(int client_socket,Toc_info *tocInfo){
 
 	char header[1024];
 	int header_n = snprintf(header,sizeof (header),"HTTP/1.1 %d %s\r\n"
-													"Content-Type:text/palin; charset =UTF-8\r\n"
+													"Content-Type:text/plain; charset=UTF-8\r\n"
 													"Content-Length: %d\r\n"
 													"Connection: close\r\n"
 													"\r\n",
@@ -442,11 +460,11 @@ static int send_error(int client_socket,Toc_info *tocInfo){
 		return -1;
 	}
 
-	if(send_all(client_socket,tocInfo->info,tocInfo->info_len))<0){
+	if(send_all(client_socket,header,(size_t)header_n)<0){
 		return -1;
 	}
 
-	return send_all(client_socket,tocInfo->info,tocInfo->info_len);
+	return send_all(client_socket,body,(size_t)body_n);
 }
 
 void handle_request(int client_socket) {
@@ -478,15 +496,14 @@ void handle_request(int client_socket) {
 	};
 
 	if (strncmp(env_v->path, "/cgi-bin/", 9) == 0)	{
-		int flag =  get_cgi(env_v,,tocInfo);
+		int flag =  get_cgi(env_v,&tocInfo);
 		if(flag==0){
 			send_message(client_socket,&tocInfo);
 		}else{
 			send_error(client_socket,&tocInfo);
 		}
 	}else{
-//		tocInfo.status_code=200;
-
+		tocInfo.status_code=200;
 		send(client_socket, "HTTP/1.1 200 OK\r\n", 17, 0);
 		send(client_socket, "Content-Type: text/plain\r\n", 26, 0);
 		send(client_socket, content_length_header, strlen(content_length_header), 0);

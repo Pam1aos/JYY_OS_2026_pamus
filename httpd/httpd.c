@@ -18,7 +18,38 @@
 #define BUFFER_SIZE 4096
 #define MAX_PATH_LENGTH 1024
 #define DEFAULT_PORT 8080
-#define THREAD_NUM 4
+
+#define THREAD_NUM 5
+#define AcceptRequest_Len 512
+
+typedef struct {
+	int client_socket;
+	int seq_id;
+	int is_free;
+}AcceptRequest;
+
+typedef struct {
+	int server_socket;
+	struct sockaddr *client_addr;
+	int client_len;
+} ThreadArg_Ac_que;
+
+typedef struct {
+	int client_socket;
+	int seq_id;
+} ThreadArg;
+
+static pthread_t tids[THREAD_NUM];
+static AcceptRequest ac_que[AcceptRequest_Len];
+static int ac_que_cnt=0;
+static int th_req_cnt=0;
+
+static ThreadArg thd_args[THREAD_NUM];
+static cond_t cond_produce = COND_INIT();
+static cond_t cond_consume = COND_INIT();
+static mutex_t mut_t = MUTEX_INIT();
+
+
 
 // Revise this.
 void handle_request(int client_socket);
@@ -26,7 +57,82 @@ void handle_request(int client_socket);
 // Call this.
 void log_request(const char *method, const char *path, int status_code);
 
+void *accept_fun(void*arg){
+	ThreadArg_Ac_que *a = (ThreadArg_Ac_que *)arg;
+	int server_socket = a->server_socket;
+
+	while (1){
+		struct sockaddr_in addr;
+		socklen_t len = sizeof(addr);
+		int client_socket = accept(server_socket, (struct sockaddr *)&addr, &len);
+
+		if (client_socket < 0) {
+			perror("Accept failed");
+			continue;  // Continue listening for other connections
+		}
+
+		int tmp_cnt = ac_que_cnt%AcceptRequest_Len;
+		if(ac_que[tmp_cnt].is_free==0){
+			continue;
+		}
+
+		mutex_lock(&mut_t);
+		ac_que[tmp_cnt].client_socket=client_socket;
+		ac_que[tmp_cnt].seq_id=tmp_cnt+1;
+		ac_que[tmp_cnt].is_free=0;
+		ac_que_cnt++;
+		cond_signal(&cond_consume);
+		mutex_unlock(&mut_t);
+	}
+}
+
+void prepare_timeinfo(int client_socket){
+	struct timeval timeout;
+	timeout.tv_sec = 30;  // 30 seconds timeout
+	timeout.tv_usec = 0;
+	setsockopt(client_socket, SOL_SOCKET, SO_RCVTIMEO,
+			   (const char*)&timeout, sizeof(timeout));
+	setsockopt(client_socket, SOL_SOCKET, SO_SNDTIMEO,
+			   (const char*)&timeout, sizeof(timeout));
+}
+
+void *worker(void *arg){
+
+	ThreadArg *ta = (ThreadArg *) arg;
+
+	while (1) {
+		mutex_lock(&mut_t);
+
+		while ( th_req_cnt ==ac_que_cnt ) {
+			cond_wait(&cond_consume, &mut_t);
+		}
+
+		int tmp_cnt = th_req_cnt%AcceptRequest_Len;
+		ta->client_socket = ac_que[tmp_cnt].client_socket;
+		ta->seq_id = ac_que[tmp_cnt].seq_id;
+		ac_que[th_req_cnt++].is_free = 1;
+		mutex_unlock(&mut_t);
+
+		prepare_timeinfo(ta->client_socket);
+
+		handle_request(client_socket);
+	}
+/*
+	struct timeval timeout;
+	timeout.tv_sec = 30;  // 30 seconds timeout
+	timeout.tv_usec = 0;
+	setsockopt(client_socket, SOL_SOCKET, SO_RCVTIMEO,
+			   (const char*)&timeout, sizeof(timeout));
+	setsockopt(client_socket, SOL_SOCKET, SO_SNDTIMEO,
+			   (const char*)&timeout, sizeof(timeout));
+*/
+	// Process the client request
+
+
+}
+
 int main(int argc, char *argv[]) {
+
     // Socket variables
     int server_socket, client_socket;
     struct sockaddr_in server_addr, client_addr;
@@ -73,15 +179,36 @@ int main(int argc, char *argv[]) {
 
     printf("Server listening on port %d...\n", port);
 
+
+	ThreadArg_Ac_que ta_ac_que={
+			.server_socket=server_socket,
+			.client_addr=&client_addr,
+			.client_len=&client_len
+	};
+	pthread_create(&tids[0],NULL, accept_fun,&ta_ac_que);
+
+
+	for(int i=1;i<5;i++){
+		thd_args[i].client_socket=a-1;
+		thd_args[i].seq_id=-1;
+		pthread_create(&tids[i],NULL,worker,&thd_args[i]);
+	}
+
+
+
+
     // Main server loop - alccept and process connections indefinitey
-    while (1) {
+/*    while (1) {
         // Accept new client connection
+	accept_fun(server_socket,&client_addr,&client_len);
         if ((client_socket = accept(server_socket,
                                     (struct sockaddr *)&client_addr,
                                     &client_len)) < 0) {
             perror("Accept failed");
             continue;  // Continue listening for other connections
         }
+
+		//并行开始
 
         // Set timeouts to prevent hanging on slow or dead connections
         struct timeval timeout;
@@ -95,9 +222,13 @@ int main(int argc, char *argv[]) {
         // Process the client request
         handle_request(client_socket);
     }
-
+*/
     // Clean up (note: this code is never reached in this example)
     close(server_socket);
+	for (int i = 0; i < THREAD_NUM; ++i) {
+		pthread_join(tids[i],NULL);
+	}
+
     return 0;
 }
 

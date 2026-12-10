@@ -43,16 +43,19 @@ static pthread_t tids[THREAD_NUM];
 static AcceptRequest ac_que[AcceptRequest_Len];
 static int ac_que_cnt=0;
 static int th_req_cnt=0;
+static int gb_sqe_id=0;
 
 static ThreadArg thd_args[THREAD_NUM];
 static cond_t cond_produce = COND_INIT();
 static cond_t cond_consume = COND_INIT();
+static cond_t cond_log = COND_INIT();
 static mutex_t mut_t = MUTEX_INIT();
+static mutex_t mut_log = MUTEX_INIT();
 
 
 
 // Revise this.
-void handle_request(int client_socket);
+void handle_request(ThreadArg*ta);
 
 // Call this.
 void log_request(const char *method, const char *path, int status_code);
@@ -71,14 +74,18 @@ void *accept_fun(void*arg){
 			continue;  // Continue listening for other connections
 		}
 
-		int tmp_cnt = ac_que_cnt%AcceptRequest_Len;
-		if(ac_que[tmp_cnt].is_free==0){
-			continue;
-		}
+//		int tmp_cnt = ac_que_cnt%AcceptRequest_Len;
+//		if(ac_que[tmp_cnt].is_free==0){
+//			continue;
+//		}
 
 		mutex_lock(&mut_t);
+		int tmp_cnt = ac_que_cnt%AcceptRequest_Len;
+		while (ac_que_cnt - th_req_cnt == AcceptRequest_Len)
+			cond_wait(&cond_produce, &mut_t);
+
 		ac_que[tmp_cnt].client_socket=client_socket;
-		ac_que[tmp_cnt].seq_id=tmp_cnt+1;
+		ac_que[tmp_cnt].seq_id=ac_que_cnt+1;
 		ac_que[tmp_cnt].is_free=0;
 		ac_que_cnt++;
 		cond_signal(&cond_consume);
@@ -110,12 +117,15 @@ void *worker(void *arg){
 		int tmp_cnt = th_req_cnt%AcceptRequest_Len;
 		ta->client_socket = ac_que[tmp_cnt].client_socket;
 		ta->seq_id = ac_que[tmp_cnt].seq_id;
-		ac_que[th_req_cnt++].is_free = 1;
+		ac_que[tmp_cnt++].is_free = 1;
+		th_req_cnt++;
+
+		cond_signal(&cond_produce);
 		mutex_unlock(&mut_t);
 
 		prepare_timeinfo(ta->client_socket);
 
-		handle_request(client_socket);
+		handle_request(ta);
 	}
 /*
 	struct timeval timeout;
@@ -127,8 +137,6 @@ void *worker(void *arg){
 			   (const char*)&timeout, sizeof(timeout));
 */
 	// Process the client request
-
-
 }
 
 int main(int argc, char *argv[]) {
@@ -189,7 +197,7 @@ int main(int argc, char *argv[]) {
 
 
 	for(int i=1;i<5;i++){
-		thd_args[i].client_socket=a-1;
+		thd_args[i].client_socket=-1;
 		thd_args[i].seq_id=-1;
 		pthread_create(&tids[i],NULL,worker,&thd_args[i]);
 	}
@@ -224,10 +232,12 @@ int main(int argc, char *argv[]) {
     }
 */
     // Clean up (note: this code is never reached in this example)
-    close(server_socket);
+
 	for (int i = 0; i < THREAD_NUM; ++i) {
 		pthread_join(tids[i],NULL);
 	}
+
+	close(server_socket);
 
     return 0;
 }
@@ -598,7 +608,8 @@ static int send_error(int client_socket,Toc_info *tocInfo){
 	return send_all(client_socket,body,(size_t)body_n);
 }
 
-void handle_request(int client_socket) {
+void handle_request(ThreadArg*ta) {
+	int client_socket = ta->client_socket;
     char buffer[BUFFER_SIZE];
     int bytes_received;
 
@@ -643,8 +654,14 @@ void handle_request(int client_socket) {
 		send(client_socket, response_body, body_length, 0);
 	}
 
+	mutex_lock(&mut_log);
+	while (ta->seq_id !=gb_sqe_id+1){
+		cond_wait(&cond_log,&mut_log);
+	}
 	log_request(env_v->method,env_v->path,tocInfo.status_code);
-
+	gb_sqe_id++;
+	cond_broadcast(&cond_log);
+	mutex_unlock(&mut_log);
 
 	free(tocInfo.info);
     // Close the connection

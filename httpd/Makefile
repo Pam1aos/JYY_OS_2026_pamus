@@ -1,5 +1,6 @@
 NAME := $(shell basename $(PWD))
 export MODULE := M7
+LDFLAGS += -lpthread
 
 all: $(NAME)
 

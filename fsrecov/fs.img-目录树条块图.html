@@ -1,0 +1,1379 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fs.img 目录树条块图 · FAT32 → BMP</title>
+<style>
+  * { box-sizing: border-box; }
+
+  :root {
+    color-scheme: light;
+    --page: #f9f9f9;
+    --surface: #ffffff;
+    --ink: #191919;
+    --sub: #666666;
+    --faint: #8a8a8a;
+    --line: #e7e7e7;
+    --rail: #c2c2c2;
+
+    /* 分类色：按固定顺序取用，已通过色觉/对比校验 */
+    --boot: #257de0;
+    --fat:  #f47230;
+    --root: #f2a600;
+    --dcim: #ee7fac;
+    --bmp:  #008a17;
+    --pix:  #6a4ce2;
+
+    /* 同一组颜色的 RGB 分量：用 rgb(var(--x-rgb) / α) 填色，兼容性比 color-mix 好 */
+    --boot-rgb: 37 125 224;
+    --fat-rgb: 244 114 48;
+    --root-rgb: 242 166 0;
+    --dcim-rgb: 238 127 172;
+    --bmp-rgb: 0 138 23;
+    --pix-rgb: 106 76 226;
+    --rail-rgb: 194 194 194;
+    --line-rgb: 231 231 231;
+
+    /* 大块底色 = 分类色 × 百分比混入画布 */
+    --tp: 13%;
+    --bp: 36%;
+    --mono: "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) {
+      color-scheme: dark;
+      --page: #0b0b0b;
+      --surface: #191919;
+      --ink: #efefef;
+      --sub: #9c9c9c;
+      --faint: #7e7e7e;
+      --line: #303030;
+      --rail: #474747;
+      --boot: #338ced;
+      --fat:  #e76624;
+      --root: #d28e05;
+      --dcim: #e24d8b;
+      --bmp:  #0aac23;
+      --pix:  #9887ef;
+      --boot-rgb: 51 140 237;
+      --fat-rgb: 231 102 36;
+      --root-rgb: 210 142 5;
+      --dcim-rgb: 226 77 139;
+      --bmp-rgb: 10 172 35;
+      --pix-rgb: 152 135 239;
+      --rail-rgb: 71 71 71;
+      --line-rgb: 48 48 48;
+      --tp: 16%;
+      --bp: 40%;
+    }
+  }
+
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --page: #0b0b0b;
+    --surface: #191919;
+    --ink: #efefef;
+    --sub: #9c9c9c;
+    --faint: #7e7e7e;
+    --line: #303030;
+    --rail: #474747;
+    --boot: #338ced;
+    --fat:  #e76624;
+    --root: #d28e05;
+    --dcim: #e24d8b;
+    --bmp:  #0aac23;
+    --pix:  #9887ef;
+    --boot-rgb: 51 140 237;
+    --fat-rgb: 231 102 36;
+    --root-rgb: 210 142 5;
+    --dcim-rgb: 226 77 139;
+    --bmp-rgb: 10 172 35;
+    --pix-rgb: 152 135 239;
+    --rail-rgb: 71 71 71;
+    --line-rgb: 48 48 48;
+    --tp: 16%;
+    --bp: 40%;
+  }
+
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--page);
+    color: var(--ink);
+    font-family: var(--sans);
+    line-height: 1.5;
+    padding: 34px 20px 70px;
+  }
+
+  .wrap { max-width: 1120px; margin: 0 auto; }
+
+  /* ================= 卡片 ================= */
+  .disk {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 14px 40px rgba(0,0,0,.05);
+    overflow: hidden;
+  }
+
+  .head {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    padding: 22px 26px 18px;
+    border-bottom: 1px solid var(--line);
+  }
+  .badge {
+    flex: 0 0 auto;
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 1.4px;
+    font-weight: 700;
+    color: var(--surface);
+    background: var(--ink);
+    padding: 5px 8px;
+    border-radius: 6px;
+    margin-top: 3px;
+  }
+  .head > div { min-width: 0; }
+  .head h1 {
+    margin: 0;
+    font-size: clamp(19px, 2.4vw, 25px);
+    letter-spacing: .2px;
+    font-weight: 700;
+    line-height: 1.25;
+  }
+  .stats {
+    margin: 5px 0 0;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--sub);
+    overflow-wrap: anywhere;
+  }
+  .theme-btn {
+    margin-left: auto;
+    flex: 0 0 auto;
+    font-family: var(--sans);
+    font-size: 12px;
+    color: var(--sub);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 6px 12px;
+    cursor: pointer;
+  }
+  .theme-btn:hover { color: var(--ink); border-color: var(--rail); }
+
+  /* ================= 图例 ================= */
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 18px;
+    padding: 13px 26px;
+    border-bottom: 1px solid var(--line);
+    font-size: 12px;
+    color: var(--sub);
+  }
+  .lg { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .sw { width: 10px; height: 10px; border-radius: 3px; background: var(--c); }
+  .sw.free { background: transparent; border: 1px dashed var(--rail); }
+  .sw.key { background: rgb(var(--crgb) / 55%); border: 1px solid var(--c); }
+
+  /* ================= 整卷条带 ================= */
+  .overview { padding: 20px 26px 18px; border-bottom: 1px solid var(--line); }
+  .ov-cap {
+    display: flex; justify-content: space-between; gap: 12px;
+    margin-bottom: 9px; font-size: 12px; color: var(--sub);
+  }
+  .ov-cap b { color: var(--ink); font-size: 12.5px; font-weight: 700; letter-spacing: .2px; }
+  .ov-bar {
+    display: flex;
+    height: 58px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+    overflow: hidden;
+  }
+  .ov {
+    --c: var(--rail); --crgb: var(--rail-rgb);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 1px;
+    min-width: 0;
+    padding: 0 13px;
+    background: rgb(var(--crgb) / var(--tp));
+    box-shadow: inset 0 3px 0 var(--c);
+    border-right: 2px solid var(--surface);
+    overflow: hidden;
+  }
+  .ov:last-child { border-right: 0; }
+  .ov b { font-size: 12.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ov span {
+    font-family: var(--mono); font-size: 10.5px; color: var(--sub);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .ov.data {
+    flex: 1 1 auto;
+    background:
+      repeating-linear-gradient(135deg, transparent 0 9px, rgb(var(--rail-rgb) / 10%) 9px 10px),
+      var(--surface);
+    box-shadow: inset 0 3px 0 var(--rail);
+    border-left: 2px solid var(--surface);
+  }
+  .ov.b1 { flex: 0 0 20%; }
+  .ov.b2 { flex: 0 0 16%; }
+  .ov.b3 { flex: 0 0 16%; }
+
+  /* ================= 目录树条块 ================= */
+  .tree-wrap { padding: 20px 26px 8px; }
+  .tree, .children { list-style: none; margin: 0; padding: 0; }
+  .tree { display: flex; flex-direction: column; gap: 10px; }
+  .item { position: relative; }
+
+  .bar {
+    position: relative;
+    background: rgb(var(--crgb) / var(--tp));
+    border: 1px solid rgb(var(--crgb) / 50%);
+    border-left: 4px solid var(--c);
+    border-radius: 10px;
+    padding: 12px 14px 13px 15px;
+    transition: box-shadow .16s ease, border-color .16s ease;
+  }
+  .bar:hover { box-shadow: 0 6px 18px rgba(0,0,0,.09); }
+  .bar.container {
+    background: rgb(var(--rail-rgb) / 8%);
+    border-color: rgb(var(--rail-rgb) / 45%);
+    border-left-color: var(--rail);
+    padding-bottom: 14px;
+  }
+  .bar.backup {
+    background:
+      repeating-linear-gradient(135deg, transparent 0 12px, rgb(var(--fat-rgb) / 5%) 12px 13px),
+      rgb(var(--fat-rgb) / calc(var(--tp) - 2%));
+  }
+
+  .bar-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .addr {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--sub);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    padding: 1px 6px;
+    white-space: nowrap;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 2px; background: var(--c); flex: 0 0 auto; }
+  .name { font-size: 15px; font-weight: 700; letter-spacing: .1px; }
+  .meta {
+    margin-left: auto;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--sub);
+    white-space: nowrap;
+  }
+  .desc { margin: 5px 0 0; font-size: 12.5px; color: var(--sub); }
+  .desc code {
+    font-family: var(--mono); font-size: 11.5px; color: var(--ink);
+    background: rgb(var(--crgb) / 12%);
+    border-radius: 4px; padding: 0 4px;
+  }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+  .chips + .chips { margin-top: 6px; }
+  .chip {
+    display: inline-flex; align-items: baseline; gap: 5px;
+    font-family: var(--mono);
+    font-size: 11px;
+    line-height: 1.3;
+    color: var(--ink);
+    background: var(--surface);
+    border: 1px solid rgb(var(--crgb) / var(--bp));
+    border-radius: 6px;
+    padding: 3px 7px;
+    white-space: nowrap;
+  }
+  .chip b { font-weight: 700; }
+  .chip span, .chip .off { color: var(--sub); }
+  .chip .off { font-size: 10px; }
+  .chip.key {
+    background: rgb(var(--crgb) / 13%);
+    border-color: rgb(var(--crgb) / 55%);
+  }
+
+  /* 子节点 + 连接线 */
+  .children {
+    margin: 10px 0 0 0;
+    padding-left: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .children > .item::before {
+    content: "";
+    position: absolute;
+    left: -16px;
+    top: 22px;
+    width: 16px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--line);
+  }
+  .children > .item::after {
+    content: "";
+    position: absolute;
+    left: -16px;
+    top: -8px;
+    bottom: 0;
+    width: 2px;
+    border-radius: 2px;
+    background: var(--line);
+  }
+  .children > .item:last-child::after { bottom: auto; height: 24px; }
+
+  .item .bar .name { font-size: 14px; }
+  .item .bar .desc { font-size: 12px; }
+
+  /* BMP 簇内排布小条 */
+  .mini {
+    display: flex;
+    gap: 2px;
+    margin-top: 10px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    overflow: hidden;
+    background: var(--surface);
+  }
+  .mini .seg {
+    display: flex; align-items: baseline; gap: 6px;
+    min-width: 0;
+    padding: 6px 9px;
+    background: rgb(var(--crgb) / 22%);
+    border-left: 3px solid var(--c);
+  }
+  .mini .seg.hdr { flex: 0 0 36%; }
+  .mini .seg.px { flex: 1 1 auto; --c: var(--pix); --crgb: var(--pix-rgb); }
+  .mini .seg.rest { flex: 1 1 auto; --c: var(--rail); --crgb: var(--rail-rgb); }
+  .mini b { font-size: 11.5px; white-space: nowrap; }
+  .mini em {
+    font-style: normal; font-family: var(--mono); font-size: 10px; color: var(--sub);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  /* ================= 字节图 / 字段条 ================= */
+  .subblock {
+    margin-top: 13px;
+    padding-top: 11px;
+    border-top: 1px dashed rgb(var(--crgb) / 38%);
+  }
+  .subhead {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 3px 10px;
+    margin-bottom: 8px;
+  }
+  .subhead b { font-size: 12.5px; font-weight: 700; }
+  .subhead span { font-family: var(--mono); font-size: 10px; color: var(--sub); }
+  .fslegend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    margin: -1px 0 8px;
+    font-size: 10.5px;
+    color: var(--sub);
+  }
+  .fslegend .lg { font-size: 10.5px; gap: 5px; }
+  .fslegend .sw { width: 8px; height: 8px; border-radius: 2px; }
+
+  .fs-row { display: flex; flex-wrap: wrap; gap: 2px; }
+  .fs-row + .fs-row { margin-top: 2px; }
+  .f {
+    --c: var(--rail); --crgb: var(--rail-rgb);
+    flex: var(--b, 1) 1 58px;
+    min-width: 0;
+    background: rgb(var(--crgb) / 22%);
+    border: 1px solid rgb(var(--crgb) / 45%);
+    border-top: 3px solid rgb(var(--crgb) / 80%);
+    border-radius: 5px;
+    padding: 3px 5px 4px;
+    overflow: hidden;
+    transition: background .14s ease;
+  }
+  .f:hover { background: rgb(var(--crgb) / 33%); }
+  .f.key {
+    background: rgb(var(--crgb) / 40%);
+    border-color: var(--c);
+  }
+  .f.g-res  { --c: var(--rail); --crgb: var(--rail-rgb); }
+  .f.g-geo  { --c: var(--boot); --crgb: var(--boot-rgb); }
+  .f.g-fat  { --c: var(--pix); --crgb: var(--pix-rgb); }
+  .f.g-root { --c: var(--root); --crgb: var(--root-rgb); }
+  .f.g-vol  { --c: var(--bmp); --crgb: var(--bmp-rgb); }
+  .f.g-dir  { --c: var(--dcim); --crgb: var(--dcim-rgb); }
+  .f .fo {
+    display: flex;
+    justify-content: space-between;
+    gap: 3px;
+    font-family: var(--mono);
+    font-size: 7.5px;
+    line-height: 1.1;
+    color: var(--sub);
+  }
+  .f .fo .fsz { opacity: .8; }
+  .f .fn {
+    display: block;
+    margin-top: 1px;
+    font-family: var(--mono);
+    font-size: 9px;
+    line-height: 1.15;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .f .fv {
+    display: block;
+    font-family: var(--mono);
+    font-size: 8.5px;
+    line-height: 1.15;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .stat-cap {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 10px 0 5px;
+    font-size: 10.5px;
+    color: var(--sub);
+  }
+  .stat-cap b { color: var(--ink); font-size: 11px; }
+  .stat-cap span { font-family: var(--mono); font-size: 9.5px; }
+
+  .hexline {
+    display: flex;
+    gap: 2px;
+    padding: 2px 0 1px;
+    overflow-x: auto;
+  }
+  .hb {
+    --c: var(--rail); --crgb: var(--rail-rgb);
+    flex: var(--b, 1) 0 auto;
+    background: rgb(var(--crgb) / 18%);
+    border-top: 2px solid rgb(var(--crgb) / 75%);
+    border-radius: 4px;
+    padding: 3px 4px 4px;
+  }
+  .hb span {
+    display: block;
+    font-family: var(--mono);
+    font-size: 7.5px;
+    line-height: 1.1;
+    color: var(--sub);
+  }
+  .hb b {
+    display: block;
+    font-family: var(--mono);
+    font-size: 8.5px;
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: -.1px;
+    white-space: nowrap;
+  }
+  .hb.key {
+    background: rgb(var(--crgb) / 34%);
+    border-top-color: var(--c);
+  }
+  .hb.free {
+    border-top-style: dashed;
+    background: transparent;
+  }
+
+  .estrip {
+    display: flex;
+    gap: 2px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+  .entry {
+    --c: var(--rail); --crgb: var(--rail-rgb);
+    flex: 0 0 96px;
+    background: rgb(var(--crgb) / 18%);
+    border: 1px solid rgb(var(--crgb) / 40%);
+    border-top: 3px solid rgb(var(--crgb) / 80%);
+    border-radius: 6px;
+    padding: 4px 6px 5px;
+  }
+  .entry .ei { display: block; font-family: var(--mono); font-size: 7.5px; color: var(--sub); }
+  .entry .ev { display: block; font-family: var(--mono); font-size: 10px; font-weight: 700; white-space: nowrap; }
+  .entry .er {
+    display: block; font-size: 9.5px; color: var(--sub);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .entry.free {
+    border-style: dashed;
+    border-top-style: dashed;
+    background: transparent;
+  }
+
+  .subnote { margin: 8px 0 0; font-size: 11px; color: var(--sub); }
+  .subnote code {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--ink);
+    background: rgb(var(--crgb) / 12%);
+    border-radius: 3px;
+    padding: 0 3px;
+  }
+
+  .ghost .bar {
+    background: transparent;
+    border-style: dashed;
+    border-left-style: dashed;
+    border-left-color: var(--rail);
+  }
+  .ghost .name { font-weight: 600; }
+
+  /* 页脚 */
+  .foot {
+    margin-top: 18px;
+    padding: 14px 26px 20px;
+    border-top: 1px solid var(--line);
+    font-size: 12px;
+    color: var(--sub);
+  }
+  .foot p { margin: 4px 0; }
+  .foot b { color: var(--ink); font-weight: 700; }
+  .foot code {
+    font-family: var(--mono); font-size: 11px;
+    background: var(--page); border: 1px solid var(--line);
+    border-radius: 4px; padding: 0 4px; color: var(--ink);
+  }
+
+  @media (max-width: 720px) {
+    body { padding: 18px 12px 50px; }
+    .head { padding: 18px 16px 14px; flex-wrap: wrap; }
+    .legend { padding: 11px 16px; gap: 7px 12px; }
+    .overview, .tree-wrap, .foot { padding-left: 16px; padding-right: 16px; }
+    .ov-bar { height: auto; flex-wrap: wrap; }
+    .ov { height: 52px; padding: 0 8px; }
+    .ov.b1, .ov.b2, .ov.b3 { flex: 1 1 33.33%; }
+    .ov.data { flex: 1 1 100%; border-left: 0; border-top: 2px solid var(--surface); }
+    .ov b { font-size: 11px; }
+    .ov span { font-size: 9px; }
+    .meta { margin-left: 0; flex-basis: 100%; }
+    .children { padding-left: 18px; }
+    .children > .item::before, .children > .item::after { left: -12px; }
+    .children > .item::before { width: 12px; }
+    .addr { font-size: 10px; }
+    .name { font-size: 13.5px; }
+    .chip { white-space: normal; overflow-wrap: anywhere; }
+    .mini .seg.hdr { flex-basis: 46%; }
+    .hexline, .estrip { flex-wrap: wrap; overflow-x: visible; }
+    .hexline .hb, .estrip .entry { flex: 0 0 auto; }
+  }
+
+  @media print {
+    .hexline, .estrip { flex-wrap: wrap; overflow: visible; }
+    .hexline .hb, .estrip .entry { flex: 0 0 auto; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .bar { transition: none; }
+  }
+
+  @media print {
+    body { background: #fff; padding: 0; }
+    .theme-btn { display: none; }
+    .disk { box-shadow: none; }
+    .bar, .ov, .mini { break-inside: avoid; }
+  }
+
+  /* ================= 参数块：边界、填色、中文、紧凑字号 ================= */
+  .fs-row { gap: 4px; }
+  .fs-row + .fs-row { margin-top: 4px; }
+
+  .f {
+    background: rgb(var(--crgb) / 30%);
+    border: 1px solid rgb(var(--crgb) / 65%);
+    border-top: 3px solid var(--c);
+    box-shadow: 0 1px 2px rgba(15,23,42,.05);
+  }
+  .f.key {
+    background: rgb(var(--crgb) / 50%);
+    border-color: var(--c);
+    box-shadow: inset 0 0 0 1px var(--c);
+  }
+  .f .fo { font-size: 6.5px; }
+  .f .fn { font-size: 8px; }
+  .f .fv { font-size: 7.5px; }
+  .f .fc {
+    display: block;
+    margin-top: 1px;
+    font-size: 6.8px;
+    line-height: 1.15;
+    color: var(--sub);
+    font-family: var(--sans);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .hb {
+    background: rgb(var(--crgb) / 24%);
+    border: 1px solid rgb(var(--crgb) / 55%);
+    border-top: 3px solid rgb(var(--crgb) / 85%);
+  }
+  .hb.key {
+    background: rgb(var(--crgb) / 42%);
+    border-color: var(--c);
+    border-top-color: var(--c);
+  }
+  .hb span { font-size: 6.8px; }
+  .hb b { font-size: 7.6px; }
+
+  .hexline, .estrip { flex-wrap: wrap; overflow: visible; }
+  .hexline { gap: 4px; padding: 3px 0 4px; }
+  .estrip { gap: 6px; padding: 3px 0 6px; }
+  .entry {
+    flex: 0 0 104px;
+    background: rgb(var(--crgb) / 26%);
+    border: 1px solid rgb(var(--crgb) / 75%);
+    border-top: 4px solid var(--c);
+    box-shadow: 0 1px 2px rgba(15,23,42,.06);
+  }
+  .entry.free {
+    background: transparent;
+    border-color: rgb(var(--rail-rgb) / 45%);
+  }
+  .entry .ei { font-size: 6.8px; }
+  .entry .ev { font-size: 9px; }
+  .entry .er { font-size: 8.5px; }
+
+  .chip { border-color: rgb(var(--crgb) / 55%); }
+  .mini { padding: 3px; gap: 4px; }
+  .mini .seg {
+    border: 1px solid rgb(var(--crgb) / 55%);
+    border-left: 3px solid var(--c);
+    border-radius: 4px;
+  }
+  .mini b { font-size: 10.5px; }
+  .mini em { font-size: 9px; }
+
+  /* 整体字号调小 */
+  .head h1 { font-size: clamp(17px, 2.1vw, 21px); }
+  .stats { font-size: 10px; }
+  .legend { font-size: 10.5px; }
+  .ov-cap { font-size: 10.5px; }
+  .ov-cap b { font-size: 11px; }
+  .ov b { font-size: 11px; }
+  .ov span { font-size: 9px; }
+  .addr { font-size: 9.5px; }
+  .name { font-size: 13px; }
+  .item .bar .name { font-size: 12.5px; }
+  .meta { font-size: 9.5px; }
+  .desc { font-size: 11px; }
+  .item .bar .desc { font-size: 10.5px; }
+  .desc code { font-size: 10px; }
+  .chip { font-size: 9.5px; }
+  .chip .off { font-size: 8.8px; }
+  .subhead b { font-size: 11px; }
+  .subhead span { font-size: 9px; }
+  .fslegend { font-size: 9.5px; }
+  .fslegend .lg { font-size: 9.5px; }
+  .stat-cap { font-size: 9.5px; }
+  .stat-cap b { font-size: 10px; }
+  .stat-cap span { font-size: 8.7px; }
+  .subnote { font-size: 10px; }
+  .subnote code { font-size: 9.5px; }
+  .foot { font-size: 10.5px; }
+  .foot code { font-size: 10px; }
+  .theme-btn { font-size: 10.5px; }
+  .badge { font-size: 9px; }
+</style>
+</head>
+<body>
+
+<main class="wrap">
+  <section class="disk" aria-labelledby="title">
+
+    <!-- ===== 标题 ===== -->
+    <header class="head">
+      <span class="badge">IMG</span>
+      <div>
+        <h1 id="title">fs.img · 目录树条块图</h1>
+        <p class="stats">FAT32 · 64 MiB · 131,072 扇区 × 512 B · 8 扇区 / 簇（4 KiB）</p>
+      </div>
+      <button class="theme-btn" id="themeBtn" type="button">☾ 深色</button>
+    </header>
+
+    <!-- ===== 图例 ===== -->
+    <div class="legend" aria-label="颜色图例">
+      <span class="lg" style="--c:var(--boot);--crgb:var(--boot-rgb)"><i class="sw"></i>引导 / 保留</span>
+      <span class="lg" style="--c:var(--fat);--crgb:var(--fat-rgb)"><i class="sw"></i>FAT（含备份）</span>
+      <span class="lg" style="--c:var(--root);--crgb:var(--root-rgb)"><i class="sw"></i>根目录</span>
+      <span class="lg" style="--c:var(--dcim);--crgb:var(--dcim-rgb)"><i class="sw"></i>DCIM 目录项</span>
+      <span class="lg" style="--c:var(--bmp);--crgb:var(--bmp-rgb)"><i class="sw"></i>BMP 头</span>
+      <span class="lg" style="--c:var(--pix);--crgb:var(--pix-rgb)"><i class="sw"></i>像素簇</span>
+    </div>
+
+    <!-- ===== 整卷条带 ===== -->
+    <section class="overview" aria-label="整卷分区条带">
+      <div class="ov-cap">
+        <b>整卷条带</b>
+        <span>宽度为示意，不按真实比例；偏移与尺寸见各块标注</span>
+      </div>
+      <div class="ov-bar">
+        <div class="ov b1" style="--c:var(--boot);--crgb:var(--boot-rgb)">
+          <b>引导 + 保留</b>
+          <span>0x00000 · 16 KiB</span>
+        </div>
+        <div class="ov b2" style="--c:var(--fat);--crgb:var(--fat-rgb)">
+          <b>FAT1</b>
+          <span>0x04000 · 64 KiB</span>
+        </div>
+        <div class="ov b3" style="--c:var(--fat);--crgb:var(--fat-rgb)">
+          <b>FAT2 · 备份</b>
+          <span>0x14000 · 64 KiB</span>
+        </div>
+        <div class="ov data">
+          <b>数据区</b>
+          <span>0x24000 · 16,348 簇 · 63.86 MiB</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== 目录树条块 ===== -->
+    <div class="tree-wrap">
+      <ol class="tree">
+
+        <!-- 引导扇区 -->
+        <li class="item" style="--c:var(--boot);--crgb:var(--boot-rgb)">
+          <div class="bar">
+            <div class="bar-top">
+              <span class="addr">0x00000</span>
+              <span class="dot" aria-hidden="true"></span>
+              <span class="name">引导扇区 / BPB</span>
+              <span class="meta">扇区 0–31 · 16 KiB</span>
+            </div>
+            <p class="desc">扇区 0 是 BPB；扇区 1–31 为保留区（FSInfo、备份引导等）。下列字段决定后面所有区域的偏移。</p>
+            <div class="chips">
+              <span class="chip"><b>BytsPerSec</b><span>= 512</span></span>
+              <span class="chip"><b>SecPerClus</b><span>= 8</span></span>
+              <span class="chip"><b>RsvdSecCnt</b><span>= 32</span></span>
+              <span class="chip"><b>NumFATs</b><span>= 2</span></span>
+              <span class="chip"><b>FATSz32</b><span>= 128 扇区</span></span>
+              <span class="chip key"><b>RootClus</b><span>= 2</span></span>
+            </div>
+
+            <div class="subblock">
+              <div class="subhead">
+                <b>BPB 字节图 · 512 B</b>
+                <span>偏移相对扇区 0 · 多字节字段小端序（低字节在前）</span>
+              </div>
+              <div class="fslegend" aria-label="BPB 字段分组">
+                <span class="lg" style="--c:var(--boot);--crgb:var(--boot-rgb)"><i class="sw"></i>扇区 / 簇参数</span>
+                <span class="lg" style="--c:var(--pix);--crgb:var(--pix-rgb)"><i class="sw"></i>卷大小 / FAT 大小</span>
+                <span class="lg" style="--c:var(--root);--crgb:var(--root-rgb)"><i class="sw"></i>根目录</span>
+                <span class="lg" style="--c:var(--bmp);--crgb:var(--bmp-rgb)"><i class="sw"></i>卷信息 / 签名</span>
+                <span class="lg" style="--c:var(--rail);--crgb:var(--rail-rgb)"><i class="sw"></i>保留 / 历史字段</span>
+              </div>
+
+              <div class="fs-row">
+                <div class="f g-res" style="--b:3" title="BS_jmpBoot · 0x00 · 3 B · 跳转指令（典型 EB 58 90）">
+                  <span class="fo">0x00<span class="fsz">3 B</span></span><b class="fn">jmpBoot</b><span class="fv">EB 58 90</span>
+                <span class="fc">跳转指令</span></div>
+                <div class="f g-res" style="--b:8" title="BS_OEMName · 0x03 · 8 B · 创建工具名">
+                  <span class="fo">0x03<span class="fsz">8 B</span></span><b class="fn">OEMName</b><span class="fv">mkfs.fat</span>
+                <span class="fc">创建工具名</span></div>
+                <div class="f g-geo key" style="--b:2" title="BPB_BytsPerSec · 0x0B · 2 B · 每扇区字节数 = 512">
+                  <span class="fo">0x0B<span class="fsz">2 B</span></span><b class="fn">BytsPerSec</b><span class="fv">512</span>
+                <span class="fc">每扇区字节数</span></div>
+                <div class="f g-geo key" style="--b:1" title="BPB_SecPerClus · 0x0D · 1 B · 每簇扇区数 = 8">
+                  <span class="fo">0x0D<span class="fsz">1 B</span></span><b class="fn">SecPerClus</b><span class="fv">8</span>
+                <span class="fc">每簇扇区数</span></div>
+                <div class="f g-geo key" style="--b:2" title="BPB_RsvdSecCnt · 0x0E · 2 B · 保留扇区数 = 32">
+                  <span class="fo">0x0E<span class="fsz">2 B</span></span><b class="fn">RsvdSecCnt</b><span class="fv">32</span>
+                <span class="fc">保留扇区数</span></div>
+                <div class="f g-geo key" style="--b:1" title="BPB_NumFATs · 0x10 · 1 B · FAT 份数 = 2">
+                  <span class="fo">0x10<span class="fsz">1 B</span></span><b class="fn">NumFATs</b><span class="fv">2</span>
+                <span class="fc">FAT 份数</span></div>
+                <div class="f g-res" style="--b:2" title="BPB_RootEntCnt · 0x11 · 2 B · FAT32 恒 0">
+                  <span class="fo">0x11<span class="fsz">2 B</span></span><b class="fn">RootEnt</b><span class="fv">0</span>
+                <span class="fc">根目录项数（恒 0）</span></div>
+                <div class="f g-res" style="--b:2" title="BPB_TotSec16 · 0x13 · 2 B · FAT32 恒 0">
+                  <span class="fo">0x13<span class="fsz">2 B</span></span><b class="fn">TotSec16</b><span class="fv">0</span>
+                <span class="fc">16 位总扇区数</span></div>
+                <div class="f g-res" style="--b:1" title="BPB_Media · 0x15 · 1 B · 介质描述符 = 0xF8">
+                  <span class="fo">0x15<span class="fsz">1 B</span></span><b class="fn">Media</b><span class="fv">F8</span>
+                <span class="fc">介质描述符</span></div>
+                <div class="f g-res" style="--b:2" title="BPB_FATSz16 · 0x16 · 2 B · FAT32 恒 0">
+                  <span class="fo">0x16<span class="fsz">2 B</span></span><b class="fn">FATSz16</b><span class="fv">0</span>
+                <span class="fc">16 位 FAT 大小</span></div>
+                <div class="f g-res" style="--b:2" title="BPB_SecPerTrk · 0x18 · 2 B · 每磁道扇区数（历史）">
+                  <span class="fo">0x18<span class="fsz">2 B</span></span><b class="fn">SecPerTrk</b><span class="fv">32</span>
+                <span class="fc">每磁道扇区数</span></div>
+                <div class="f g-res" style="--b:2" title="BPB_NumHeads · 0x1A · 2 B · 磁头数（历史）">
+                  <span class="fo">0x1A<span class="fsz">2 B</span></span><b class="fn">NumHeads</b><span class="fv">8</span>
+                <span class="fc">磁头数</span></div>
+                <div class="f g-res" style="--b:4" title="BPB_HiddSec · 0x1C · 4 B · 隐藏扇区数">
+                  <span class="fo">0x1C<span class="fsz">4 B</span></span><b class="fn">HiddSec</b><span class="fv">0</span>
+                <span class="fc">隐藏扇区数</span></div>
+              </div>
+
+              <div class="fs-row">
+                <div class="f g-fat" style="--b:4" title="BPB_TotSec32 · 0x20 · 4 B · 总扇区数 = 131,072">
+                  <span class="fo">0x20<span class="fsz">4 B</span></span><b class="fn">TotSec32</b><span class="fv">131072</span>
+                <span class="fc">32 位总扇区数</span></div>
+                <div class="f g-fat key" style="--b:4" title="BPB_FATSz32 · 0x24 · 4 B · 每份 FAT 扇区数 = 128">
+                  <span class="fo">0x24<span class="fsz">4 B</span></span><b class="fn">FATSz32</b><span class="fv">128</span>
+                <span class="fc">每份 FAT 扇区数</span></div>
+                <div class="f g-res" style="--b:2" title="BPB_ExtFlags · 0x28 · 2 B · FAT 镜像标志">
+                  <span class="fo">0x28<span class="fsz">2 B</span></span><b class="fn">ExtFlags</b><span class="fv">0</span>
+                <span class="fc">FAT 镜像标志</span></div>
+                <div class="f g-res" style="--b:2" title="BPB_FSVer · 0x2A · 2 B · 文件系统版本号">
+                  <span class="fo">0x2A<span class="fsz">2 B</span></span><b class="fn">FSVer</b><span class="fv">0</span>
+                <span class="fc">文件系统版本</span></div>
+                <div class="f g-root key" style="--b:4" title="BPB_RootClus · 0x2C · 4 B · 根目录首簇 = 2">
+                  <span class="fo">0x2C<span class="fsz">4 B</span></span><b class="fn">RootClus</b><span class="fv">2</span>
+                <span class="fc">根目录首簇</span></div>
+                <div class="f g-vol" style="--b:2" title="BPB_FSInfo · 0x30 · 2 B · FSInfo 扇区号">
+                  <span class="fo">0x30<span class="fsz">2 B</span></span><b class="fn">FSInfo</b><span class="fv">1</span>
+                <span class="fc">FSInfo 扇区号</span></div>
+                <div class="f g-vol" style="--b:2" title="BPB_BkBootSec · 0x32 · 2 B · 备份引导扇区号">
+                  <span class="fo">0x32<span class="fsz">2 B</span></span><b class="fn">BkBootSec</b><span class="fv">6</span>
+                <span class="fc">备份引导扇区</span></div>
+                <div class="f g-res" style="--b:12" title="BPB_Reserved · 0x34 · 12 B · 保留">
+                  <span class="fo">0x34<span class="fsz">12 B</span></span><b class="fn">Reserved</b><span class="fv">0</span>
+                <span class="fc">保留字段</span></div>
+                <div class="f g-res" style="--b:1" title="BS_DrvNum · 0x40 · 1 B · 驱动器号 = 0x80">
+                  <span class="fo">0x40<span class="fsz">1 B</span></span><b class="fn">DrvNum</b><span class="fv">80</span>
+                <span class="fc">驱动器号</span></div>
+                <div class="f g-res" style="--b:1" title="BS_Reserved1 · 0x41 · 1 B · 保留">
+                  <span class="fo">0x41<span class="fsz">1 B</span></span><b class="fn">Rsvd1</b><span class="fv">0</span>
+                <span class="fc">保留字段</span></div>
+                <div class="f g-vol" style="--b:1" title="BS_BootSig · 0x42 · 1 B · 扩展引导签名 = 0x29">
+                  <span class="fo">0x42<span class="fsz">1 B</span></span><b class="fn">BootSig</b><span class="fv">29</span>
+                <span class="fc">扩展签名</span></div>
+                <div class="f g-vol" style="--b:4" title="BS_VolID · 0x43 · 4 B · 卷序列号">
+                  <span class="fo">0x43<span class="fsz">4 B</span></span><b class="fn">VolID</b><span class="fv">80121567</span>
+                <span class="fc">卷序列号</span></div>
+                <div class="f g-vol" style="--b:11" title="BS_VolLab · 0x47 · 11 B · 卷标">
+                  <span class="fo">0x47<span class="fsz">11 B</span></span><b class="fn">VolLab</b><span class="fv">NO NAME</span>
+                <span class="fc">卷标</span></div>
+                <div class="f g-vol" style="--b:8" title="BS_FilSysType · 0x52 · 8 B · 类型字符串 = FAT32">
+                  <span class="fo">0x52<span class="fsz">8 B</span></span><b class="fn">FilSysType</b><span class="fv">FAT32</span>
+                <span class="fc">类型字符串</span></div>
+              </div>
+
+              <div class="fs-row">
+                <div class="f g-res" style="--b:420" title="引导代码 / 填充 · 0x5A–0x1FD · 420 B">
+                  <span class="fo">0x5A<span class="fsz">420 B</span></span><b class="fn">引导代码 / padding</b><span class="fv">—</span>
+                <span class="fc">引导代码 / 填充</span></div>
+                <div class="f g-vol key" style="--b:2" title="Signature_word · 0x1FE · 2 B · 引导扇区签名 = 0xAA55">
+                  <span class="fo">0x1FE<span class="fsz">2 B</span></span><b class="fn">Signature</b><span class="fv">AA55</span>
+                <span class="fc">引导扇区签名</span></div>
+              </div>
+
+              <p class="subnote">
+                蓝色字段决定 FAT 与数据区偏移；<code>0x5A</code> 之后 420 B 是引导代码 / 填充，最后 2 B 是签名 <code>0xAA55</code>。
+                卷序列号、卷标等为参考镜像的典型值，具体以实际镜像为准。
+              </p>
+            </div>
+          </div>
+        </li>
+
+        <!-- FAT1 -->
+        <li class="item" style="--c:var(--fat);--crgb:var(--fat-rgb)">
+          <div class="bar">
+            <div class="bar-top">
+              <span class="addr">0x04000</span>
+              <span class="dot" aria-hidden="true"></span>
+              <span class="name">FAT1 · 文件分配表</span>
+              <span class="meta">128 扇区 · 64 KiB</span>
+            </div>
+            <p class="desc">每个簇对应 4 B 表项，簇号就是数组下标；沿表项可以一直走到链尾。</p>
+            <div class="chips">
+              <span class="chip key"><b>entry[2]</b><span>根目录簇 2 · EOC</span></span>
+              <span class="chip"><b>entry[N]</b><span>→ 下一簇</span></span>
+              <span class="chip"><b>0</b><span>→ 空闲（格式化后）</span></span>
+              <span class="chip"><b>0x0FFFFFF8–F</b><span>→ 链尾 EOC</span></span>
+            </div>
+
+            <div class="subblock">
+              <div class="subhead">
+                <b>FAT 表项 · 每项 4 B</b>
+                <span>FAT1 @ 0x04000 · 第 N 项偏移 = 0x04000 + N × 4 · 低 28 位有效</span>
+              </div>
+
+              <div class="fslegend" aria-label="FAT 表项颜色">
+                <span class="lg" style="--c:var(--rail);--crgb:var(--rail-rgb)"><i class="sw"></i>保留项 · entry 0 / 1</span>
+                <span class="lg" style="--c:var(--root);--crgb:var(--root-rgb)"><i class="sw"></i>根目录簇 · entry 2</span>
+                <span class="lg" style="--c:var(--pix);--crgb:var(--pix-rgb)"><i class="sw"></i>文件链 · entry 3…N</span>
+                <span class="lg" style="--c:var(--rail);--crgb:var(--rail-rgb)"><i class="sw free"></i>空闲 / 格式化后 = 0</span>
+              </div>
+
+              <div class="estrip">
+                <div class="entry" style="--c:var(--rail);--crgb:var(--rail-rgb)">
+                  <span class="ei">entry 0 · 0x04000</span><b class="ev">0x0FFFFFF8</b><span class="er">保留 · 介质描述</span>
+                </div>
+                <div class="entry" style="--c:var(--rail);--crgb:var(--rail-rgb)">
+                  <span class="ei">entry 1 · 0x04004</span><b class="ev">0x0FFFFFFF</b><span class="er">保留 · EOC</span>
+                </div>
+                <div class="entry" style="--c:var(--root);--crgb:var(--root-rgb)">
+                  <span class="ei">entry 2 · 0x04008</span><b class="ev">0x0FFFFFF8</b><span class="er">根目录簇 2 · 单簇</span>
+                </div>
+                <div class="entry" style="--c:var(--pix);--crgb:var(--pix-rgb)">
+                  <span class="ei">entry 3 · 0x0400C</span><b class="ev">0x00002017</b><span class="er">链 → 8215</span>
+                </div>
+                <div class="entry" style="--c:var(--pix);--crgb:var(--pix-rgb)">
+                  <span class="ei">entry 4 · 0x04010</span><b class="ev">0x00000005</b><span class="er">链 → 5</span>
+                </div>
+                <div class="entry" style="--c:var(--pix);--crgb:var(--pix-rgb)">
+                  <span class="ei">entry 5 · 0x04014</span><b class="ev">0x00000006</b><span class="er">链 → 6</span>
+                </div>
+                <div class="entry" style="--c:var(--pix);--crgb:var(--pix-rgb)">
+                  <span class="ei">entry 6 · 0x04018</span><b class="ev">0x00000007</b><span class="er">链 → 7</span>
+                </div>
+                <div class="entry" style="--c:var(--pix);--crgb:var(--pix-rgb)">
+                  <span class="ei">entry 7 · 0x0401C</span><b class="ev">0x00000008</b><span class="er">链 → 8</span>
+                </div>
+                <div class="entry free">
+                  <span class="ei">entry N</span><b class="ev">…</b><span class="er">格式化后 = 0</span>
+                </div>
+              </div>
+
+              <div class="stat-cap"><b>hexdump · 格式化前</b><span>0x04000 起 · 小端序</span></div>
+              <div class="hexline">
+                <div class="hb" style="--c:var(--rail);--crgb:var(--rail-rgb);--b:4"><span>e0 · 0x04000</span><b>f8 ff ff 0f</b></div>
+                <div class="hb" style="--c:var(--rail);--crgb:var(--rail-rgb);--b:4"><span>e1 · 0x04004</span><b>ff ff ff 0f</b></div>
+                <div class="hb key" style="--c:var(--root);--crgb:var(--root-rgb);--b:4"><span>e2 · 0x04008</span><b>f8 ff ff 0f</b></div>
+                <div class="hb" style="--c:var(--pix);--crgb:var(--pix-rgb);--b:4"><span>e3 · 0x0400C</span><b>17 20 00 00</b></div>
+                <div class="hb" style="--c:var(--pix);--crgb:var(--pix-rgb);--b:4"><span>e4 · 0x04010</span><b>05 00 00 00</b></div>
+                <div class="hb" style="--c:var(--pix);--crgb:var(--pix-rgb);--b:4"><span>e5 · 0x04014</span><b>06 00 00 00</b></div>
+                <div class="hb" style="--c:var(--pix);--crgb:var(--pix-rgb);--b:4"><span>e6 · 0x04018</span><b>07 00 00 00</b></div>
+                <div class="hb" style="--c:var(--pix);--crgb:var(--pix-rgb);--b:4"><span>e7 · 0x0401C</span><b>08 00 00 00</b></div>
+              </div>
+
+              <div class="stat-cap"><b>hexdump · 格式化后</b><span>entry 3 起全部清 0，链断</span></div>
+              <div class="hexline">
+                <div class="hb" style="--c:var(--rail);--crgb:var(--rail-rgb);--b:4"><span>e0</span><b>f8 ff ff 0f</b></div>
+                <div class="hb" style="--c:var(--rail);--crgb:var(--rail-rgb);--b:4"><span>e1</span><b>ff ff ff 0f</b></div>
+                <div class="hb key" style="--c:var(--root);--crgb:var(--root-rgb);--b:4"><span>e2</span><b>f8 ff ff 0f</b></div>
+                <div class="hb free" style="--c:var(--rail);--crgb:var(--rail-rgb);--b:4"><span>e3</span><b>00 00 00 00</b></div>
+                <div class="hb free" style="--c:var(--rail);--crgb:var(--rail-rgb);--b:4"><span>e4</span><b>00 00 00 00</b></div>
+                <div class="hb free" style="--c:var(--rail);--crgb:var(--rail-rgb);--b:4"><span>e5</span><b>00 00 00 00</b></div>
+                <div class="hb free" style="--c:var(--rail);--crgb:var(--rail-rgb);--b:4"><span>e6</span><b>00 00 00 00</b></div>
+                <div class="hb free" style="--c:var(--rail);--crgb:var(--rail-rgb);--b:4"><span>e7</span><b>00 00 00 00</b></div>
+              </div>
+
+              <p class="subnote">
+                <code>f8 ff ff 0f</code> = <code>0x0FFFFFF8</code>（EOC），<code>17 20 00 00</code> = <code>0x00002017</code>（8215）。
+                格式化只清空 entry 3 起的链，entry 0–2 与数据区内容仍在；恢复时靠目录项的首簇和大小重新读。
+              </p>
+            </div>
+          </div>
+        </li>
+
+        <!-- FAT2 -->
+        <li class="item" style="--c:var(--fat);--crgb:var(--fat-rgb)">
+          <div class="bar backup">
+            <div class="bar-top">
+              <span class="addr">0x14000</span>
+              <span class="dot" aria-hidden="true"></span>
+              <span class="name">FAT2 · 备份</span>
+              <span class="meta">128 扇区 · 64 KiB</span>
+            </div>
+            <p class="desc"><code>NumFATs = 2</code> 的第二份镜像，内容与 FAT1 相同；恢复时通常只读 FAT1。</p>
+            <div class="chips">
+              <span class="chip"><b>镜像</b><span>FAT1</span></span>
+              <span class="chip"><b>偏移</b><span>0x14000</span></span>
+            </div>
+          </div>
+        </li>
+
+        <!-- 数据区 -->
+        <li class="item" style="--c:var(--rail);--crgb:var(--rail-rgb)">
+          <div class="bar container">
+            <div class="bar-top">
+              <span class="addr">0x24000</span>
+              <span class="dot" aria-hidden="true"></span>
+              <span class="name">数据区</span>
+              <span class="meta">16,348 簇 × 4 KiB · 63.86 MiB</span>
+            </div>
+            <p class="desc">簇 N 的偏移 = <code>0x24000 + (N − 2) × 0x1000</code>；下面的簇 2 → 簇 X → 簇 5481 → 5482 → 5483 就是一条可恢复路径。</p>
+
+            <ol class="children">
+
+              <!-- 簇 2 根目录 -->
+              <li class="item" style="--c:var(--root);--crgb:var(--root-rgb)">
+                <div class="bar">
+                  <div class="bar-top">
+                    <span class="addr">簇 2</span>
+                    <span class="dot" aria-hidden="true"></span>
+                    <span class="name">根目录</span>
+                    <span class="meta">0x24000 · 4 KiB</span>
+                  </div>
+                  <p class="desc">根目录簇（<code>BPB_RootClus = 2</code>）。目录项只记录子目录的首簇，不记录整棵子树。</p>
+                  <div class="chips">
+                    <span class="chip key"><b>DCIM</b><span>目录项</span></span>
+                    <span class="chip"><b>DIR_Attr</b><span>= 0x10</span></span>
+                    <span class="chip"><b>DIR_FstClus</b><span>→ 簇 X</span></span>
+                  </div>
+                  <div class="mini" aria-label="根目录簇内部">
+                    <div class="seg" style="flex:0 0 34%"><b>DCIM 目录项 · 32 B</b><em>文件名 + 首簇</em></div>
+                    <div class="seg rest"><b>剩余 4064 B</b><em>0x00 = 目录结束</em></div>
+                  </div>
+                </div>
+
+                <!-- 簇 X DCIM 目录 -->
+                <ol class="children">
+                  <li class="item" style="--c:var(--dcim);--crgb:var(--dcim-rgb)">
+                    <div class="bar">
+                      <div class="bar-top">
+                        <span class="addr">簇 X</span>
+                        <span class="dot" aria-hidden="true"></span>
+                        <span class="name">DCIM 目录</span>
+                        <span class="meta">0x24000 + (X − 2) × 0x1000 · 4 KiB</span>
+                      </div>
+                      <p class="desc">目录项由「LFN 项 + 8.3 短名项」组成；短名项给出 BMP 的首簇和字节大小。</p>
+                      <div class="chips">
+                        <span class="chip"><b>LFN 项</b><span>ATTR = 0x0F</span></span>
+                        <span class="chip"><b>短名项</b><span>ATTR = 0x20</span></span>
+                      </div>
+                      <div class="chips">
+                        <span class="chip"><b>文件名</b><span>8.3</span></span>
+                        <span class="chip key"><b>DIR_FstClus</b><span>= 0x1569 → 5481</span></span>
+                        <span class="chip"><b>DIR_FileSize</b><span>= 489270 B</span></span>
+                      </div>
+
+                      <div class="mini" aria-label="DCIM 目录簇内部">
+                        <div class="seg" style="flex:0 0 30%"><b>LFN 项 · 32 B</b><em>长文件名</em></div>
+                        <div class="seg" style="flex:0 0 30%"><b>短名项 · 32 B</b><em>首簇 / 大小</em></div>
+                        <div class="seg rest"><b>其余 / 0x00</b><em>簇内 4096 B</em></div>
+                      </div>
+
+                      <div class="subblock">
+                        <div class="subhead">
+                          <b>目录项结构</b>
+                          <span>每个目录项固定 32 B；LFN 项按倒序排在短名项之前</span>
+                        </div>
+                        <div class="fslegend" aria-label="目录项字段分组">
+                          <span class="lg" style="--c:var(--dcim);--crgb:var(--dcim-rgb)"><i class="sw"></i>文件名 / 属性</span>
+                          <span class="lg" style="--c:var(--bmp);--crgb:var(--bmp-rgb)"><i class="sw"></i>恢复关键：首簇 / 大小</span>
+                          <span class="lg" style="--c:var(--rail);--crgb:var(--rail-rgb)"><i class="sw"></i>时间 / 保留</span>
+                        </div>
+
+                        <div class="stat-cap"><b>LFN 长文件名项</b><span>ATTR = 0x0F · 每项 13 个 UTF-16LE 字符</span></div>
+                        <div class="fs-row">
+                          <div class="f g-dir" style="--b:1" title="LFN 序号；最后一项 = 0x40 | n，其余 1..n−1">
+                            <span class="fo">0x00<span class="fsz">1 B</span></span><b class="fn">seq</b><span class="fv">0x40|n</span>
+                          <span class="fc">LFN 序号</span></div>
+                          <div class="f g-dir" style="--b:10" title="name1[5] · 5 个 UTF-16LE 字符 = 10 B">
+                            <span class="fo">0x01<span class="fsz">10 B</span></span><b class="fn">name1[5]</b><span class="fv">UTF-16LE</span>
+                          <span class="fc">长名片段 1</span></div>
+                          <div class="f g-dir key" style="--b:1" title="LFN 项属性必须是 0x0F">
+                            <span class="fo">0x0B<span class="fsz">1 B</span></span><b class="fn">Attr</b><span class="fv">0F</span>
+                          <span class="fc">属性</span></div>
+                          <div class="f g-res" style="--b:1" title="type · 恒 0">
+                            <span class="fo">0x0C<span class="fsz">1 B</span></span><b class="fn">type</b><span class="fv">0</span>
+                          <span class="fc">类型（恒 0）</span></div>
+                          <div class="f g-res" style="--b:1" title="短名校验和">
+                            <span class="fo">0x0D<span class="fsz">1 B</span></span><b class="fn">cksum</b><span class="fv">—</span>
+                          <span class="fc">短名校验和</span></div>
+                          <div class="f g-dir" style="--b:12" title="name2[6] · 6 个 UTF-16LE 字符 = 12 B">
+                            <span class="fo">0x0E<span class="fsz">12 B</span></span><b class="fn">name2[6]</b><span class="fv">UTF-16LE</span>
+                          <span class="fc">长名片段 2</span></div>
+                          <div class="f g-res" style="--b:2" title="恒 0">
+                            <span class="fo">0x1A<span class="fsz">2 B</span></span><b class="fn">clus</b><span class="fv">0</span>
+                          <span class="fc">恒 0</span></div>
+                          <div class="f g-dir" style="--b:4" title="name3[2] · 2 个 UTF-16LE 字符 = 4 B">
+                            <span class="fo">0x1C<span class="fsz">4 B</span></span><b class="fn">name3[2]</b><span class="fv">UTF-16LE</span>
+                          <span class="fc">长名片段 3</span></div>
+                        </div>
+
+                        <div class="stat-cap"><b>短名项</b><span>BMP 的目录项 @ 0x25B20 · 0x00–0x1F</span></div>
+                        <div class="fs-row">
+                          <div class="f g-dir key" style="--b:11" title="DIR_Name · 8.3 短名，空格填充 = 0M15CW~1BMP">
+                            <span class="fo">0x00<span class="fsz">11 B</span></span><b class="fn">DIR_Name</b><span class="fv">0M15CW~1BMP</span>
+                          <span class="fc">8.3 短文件名</span></div>
+                          <div class="f g-dir key" style="--b:1" title="DIR_Attr · 0x20 = 归档">
+                            <span class="fo">0x0B<span class="fsz">1 B</span></span><b class="fn">Attr</b><span class="fv">20</span>
+                          <span class="fc">属性</span></div>
+                          <div class="f g-res" style="--b:1" title="DIR_NTRes · 大小写标志">
+                            <span class="fo">0x0C<span class="fsz">1 B</span></span><b class="fn">NTRes</b><span class="fv">00</span>
+                          <span class="fc">大小写标志</span></div>
+                          <div class="f g-res" style="--b:1" title="创建时间 0.1 秒位">
+                            <span class="fo">0x0D<span class="fsz">1 B</span></span><b class="fn">CrtTenth</b><span class="fv">64</span>
+                          <span class="fc">创建 0.1 秒位</span></div>
+                          <div class="f g-res" style="--b:2" title="DIR_CrtTime · 创建时间">
+                            <span class="fo">0x0E<span class="fsz">2 B</span></span><b class="fn">CrtTime</b><span class="fv">2b 5a</span>
+                          <span class="fc">创建时间</span></div>
+                          <div class="f g-res" style="--b:2" title="DIR_CrtDate · 创建日期">
+                            <span class="fo">0x10<span class="fsz">2 B</span></span><b class="fn">CrtDate</b><span class="fv">ac 50</span>
+                          <span class="fc">创建日期</span></div>
+                          <div class="f g-res" style="--b:2" title="DIR_LastAccDate · 最后访问日期">
+                            <span class="fo">0x12<span class="fsz">2 B</span></span><b class="fn">LastAcc</b><span class="fv">ac 50</span>
+                          <span class="fc">最后访问日期</span></div>
+                          <div class="f g-vol key" style="--b:2" title="DIR_FstClusHI · 首簇号高 16 位 = 0">
+                            <span class="fo">0x14<span class="fsz">2 B</span></span><b class="fn">FstClusHI</b><span class="fv">00 00</span>
+                          <span class="fc">首簇号高 16 位</span></div>
+                          <div class="f g-res" style="--b:2" title="DIR_WrtTime · 修改时间">
+                            <span class="fo">0x16<span class="fsz">2 B</span></span><b class="fn">WrtTime</b><span class="fv">2b 5a</span>
+                          <span class="fc">修改时间</span></div>
+                          <div class="f g-res" style="--b:2" title="DIR_WrtDate · 修改日期">
+                            <span class="fo">0x18<span class="fsz">2 B</span></span><b class="fn">WrtDate</b><span class="fv">ac 50</span>
+                          <span class="fc">修改日期</span></div>
+                          <div class="f g-vol key" style="--b:2" title="DIR_FstClusLO · 首簇号低 16 位 = 0x1569 = 5481">
+                            <span class="fo">0x1A<span class="fsz">2 B</span></span><b class="fn">FstClusLO</b><span class="fv">69 15</span>
+                          <span class="fc">首簇号低 16 位</span></div>
+                          <div class="f g-vol key" style="--b:4" title="DIR_FileSize · 文件字节数 = 0x00077736 = 489270">
+                            <span class="fo">0x1C<span class="fsz">4 B</span></span><b class="fn">FileSize</b><span class="fv">36 77 07 00</span>
+                          <span class="fc">文件大小（字节）</span></div>
+                        </div>
+
+                        <div class="stat-cap"><b>hexdump · 00025b20</b><span>32 B 短名项 · 小端序</span></div>
+                        <div class="hexline">
+                          <div class="hb key" style="--c:var(--dcim);--crgb:var(--dcim-rgb);--b:11"><span>0x00</span><b>30 4d 31 35 43 57 7e 31 42 4d 50</b></div>
+                          <div class="hb key" style="--c:var(--dcim);--crgb:var(--dcim-rgb);--b:1"><span>0x0B</span><b>20</b></div>
+                          <div class="hb" style="--c:var(--rail);--crgb:var(--rail-rgb);--b:1"><span>0x0C</span><b>00</b></div>
+                          <div class="hb" style="--c:var(--rail);--crgb:var(--rail-rgb);--b:1"><span>0x0D</span><b>64</b></div>
+                          <div class="hb" style="--c:var(--rail);--crgb:var(--rail-rgb);--b:2"><span>0x0E</span><b>2b 5a</b></div>
+                          <div class="hb" style="--c:var(--rail);--crgb:var(--rail-rgb);--b:2"><span>0x10</span><b>ac 50</b></div>
+                          <div class="hb" style="--c:var(--rail);--crgb:var(--rail-rgb);--b:2"><span>0x12</span><b>ac 50</b></div>
+                          <div class="hb" style="--c:var(--bmp);--crgb:var(--bmp-rgb);--b:2"><span>0x14</span><b>00 00</b></div>
+                          <div class="hb" style="--c:var(--rail);--crgb:var(--rail-rgb);--b:2"><span>0x16</span><b>2b 5a</b></div>
+                          <div class="hb" style="--c:var(--rail);--crgb:var(--rail-rgb);--b:2"><span>0x18</span><b>ac 50</b></div>
+                          <div class="hb key" style="--c:var(--bmp);--crgb:var(--bmp-rgb);--b:2"><span>0x1A</span><b>69 15</b></div>
+                          <div class="hb key" style="--c:var(--bmp);--crgb:var(--bmp-rgb);--b:4"><span>0x1C</span><b>36 77 07 00</b></div>
+                        </div>
+
+                        <p class="subnote">
+                          首簇 = <code>(FstClusHI &lt;&lt; 16) | FstClusLO = (0x0000 &lt;&lt; 16) | 0x1569 = 5481</code>；
+                          大小 = <code>0x00077736 = 489270 B</code>；短名 <code>0M15CW~1BMP</code> 对应长名 <code>0M15CwG1yP32UPCp.bmp</code>。
+                          绿色字段就是恢复文件要用的「首簇 + 大小」。
+                        </p>
+                      </div>
+                    </div>
+
+                    <!-- 簇 5481 BMP 首簇 -->
+                    <ol class="children">
+                      <li class="item" style="--c:var(--bmp);--crgb:var(--bmp-rgb)">
+                        <div class="bar">
+                          <div class="bar-top">
+                            <span class="addr">簇 5481</span>
+                            <span class="dot" aria-hidden="true"></span>
+                            <span class="name">BMP 文件 · 首簇</span>
+                            <span class="meta">0x158B000 · 4 KiB</span>
+                          </div>
+                          <p class="desc">54 B 文件头后立即是像素；像素可跨多个簇，靠 FAT 链串起来。</p>
+
+                          <div class="fslegend" aria-label="BMP 颜色分组" style="margin-top:8px">
+                            <span class="lg" style="--c:var(--bmp);--crgb:var(--bmp-rgb)"><i class="sw"></i>BMP 头字段</span>
+                            <span class="lg" style="--c:var(--bmp);--crgb:var(--bmp-rgb)"><i class="sw key"></i>关键字段 · 魔数 / 偏移 / 宽高 / 位深</span>
+                            <span class="lg" style="--c:var(--rail);--crgb:var(--rail-rgb)"><i class="sw"></i>保留字段</span>
+                            <span class="lg" style="--c:var(--pix);--crgb:var(--pix-rgb)"><i class="sw"></i>像素数据</span>
+                          </div>
+
+                          <div class="mini" aria-label="簇 5481 内部排布">
+                            <div class="seg hdr"><b>BMP 头 · 54 B</b><em>bfType → biBitCount</em></div>
+                            <div class="seg px"><b>像素</b><em>B G R …</em></div>
+                          </div>
+
+                          <div class="subblock">
+                            <div class="subhead">
+                              <b>BMP 头字节图</b>
+                              <span>54 B = BITMAPFILEHEADER 14 B + BITMAPINFOHEADER 40 B · 小端序</span>
+                            </div>
+
+                            <div class="subhead" style="margin-top:9px">
+                              <b>BITMAPFILEHEADER · 14 B</b><span>0x00–0x0D</span>
+                            </div>
+                            <div class="fs-row">
+                              <div class="f g-vol key" style="--b:2" title="bfType · 0x00 · 2 B · 魔数 = 0x4D42（&quot;BM&quot;）">
+                                <span class="fo">0x00<span class="fsz">2 B</span></span><b class="fn">bfType</b><span class="fv">4D42 "BM"</span>
+                              <span class="fc">BMP 文件魔数</span></div>
+                              <div class="f g-vol" style="--b:4" title="bfSize · 0x02 · 4 B · 整个文件大小 = 1,036,590 = 0x000FCF2E">
+                                <span class="fo">0x02<span class="fsz">4 B</span></span><b class="fn">bfSize</b><span class="fv">0x000FCF2E</span>
+                              <span class="fc">整个文件大小</span></div>
+                              <div class="f g-res" style="--b:2" title="bfReserved1 · 0x06 · 2 B · 保留 = 0">
+                                <span class="fo">0x06<span class="fsz">2 B</span></span><b class="fn">bfReserved1</b><span class="fv">0</span>
+                              <span class="fc">保留字段</span></div>
+                              <div class="f g-res" style="--b:2" title="bfReserved2 · 0x08 · 2 B · 保留 = 0">
+                                <span class="fo">0x08<span class="fsz">2 B</span></span><b class="fn">bfReserved2</b><span class="fv">0</span>
+                              <span class="fc">保留字段</span></div>
+                              <div class="f g-vol key" style="--b:4" title="bfOffBits · 0x0A · 4 B · 像素数据起始偏移 = 54 = 0x36">
+                                <span class="fo">0x0A<span class="fsz">4 B</span></span><b class="fn">bfOffBits</b><span class="fv">54 (0x36)</span>
+                              <span class="fc">像素数据偏移</span></div>
+                            </div>
+
+                            <div class="subhead" style="margin-top:10px">
+                              <b>BITMAPINFOHEADER · 40 B</b><span>0x0E–0x35</span>
+                            </div>
+                            <div class="fs-row">
+                              <div class="f g-vol" style="--b:4" title="biSize · 0x0E · 4 B · 本结构大小 = 40">
+                                <span class="fo">0x0E<span class="fsz">4 B</span></span><b class="fn">biSize</b><span class="fv">40</span>
+                              <span class="fc">本结构大小</span></div>
+                              <div class="f g-vol key" style="--b:4" title="biWidth · 0x12 · 4 B · 宽度（像素）= 514">
+                                <span class="fo">0x12<span class="fsz">4 B</span></span><b class="fn">biWidth</b><span class="fv">514</span>
+                              <span class="fc">宽度（像素）</span></div>
+                              <div class="f g-vol key" style="--b:4" title="biHeight · 0x16 · 4 B · 高度 = 671；正数表示自下而上">
+                                <span class="fo">0x16<span class="fsz">4 B</span></span><b class="fn">biHeight</b><span class="fv">671</span>
+                              <span class="fc">高度（像素）</span></div>
+                              <div class="f g-vol" style="--b:2" title="biPlanes · 0x1A · 2 B · 平面数 = 1">
+                                <span class="fo">0x1A<span class="fsz">2 B</span></span><b class="fn">biPlanes</b><span class="fv">1</span>
+                              <span class="fc">平面数（恒 1）</span></div>
+                              <div class="f g-vol key" style="--b:2" title="biBitCount · 0x1C · 2 B · 每像素位数 = 24">
+                                <span class="fo">0x1C<span class="fsz">2 B</span></span><b class="fn">biBitCount</b><span class="fv">24</span>
+                              <span class="fc">每像素位数</span></div>
+                              <div class="f g-vol" style="--b:4" title="biCompression · 0x1E · 4 B · 0 = 不压缩">
+                                <span class="fo">0x1E<span class="fsz">4 B</span></span><b class="fn">biCompression</b><span class="fv">0</span>
+                              <span class="fc">压缩方式（0=不压缩）</span></div>
+                              <div class="f g-vol" style="--b:4" title="biSizeImage · 0x22 · 4 B · 像素数据大小 = 1,036,536 = 0x000FCEF8">
+                                <span class="fo">0x22<span class="fsz">4 B</span></span><b class="fn">biSizeImage</b><span class="fv">0x000FCEF8</span>
+                              <span class="fc">像素数据大小</span></div>
+                              <div class="f g-vol" style="--b:4" title="biXPelsPerMeter · 0x26 · 4 B · 水平分辨率 = 3780">
+                                <span class="fo">0x26<span class="fsz">4 B</span></span><b class="fn">biXPels</b><span class="fv">3780</span>
+                              <span class="fc">水平分辨率</span></div>
+                              <div class="f g-vol" style="--b:4" title="biYPelsPerMeter · 0x2A · 4 B · 垂直分辨率 = 3780">
+                                <span class="fo">0x2A<span class="fsz">4 B</span></span><b class="fn">biYPels</b><span class="fv">3780</span>
+                              <span class="fc">垂直分辨率</span></div>
+                              <div class="f g-vol" style="--b:4" title="biClrUsed · 0x2E · 4 B · 调色板颜色数 = 0">
+                                <span class="fo">0x2E<span class="fsz">4 B</span></span><b class="fn">biClrUsed</b><span class="fv">0</span>
+                              <span class="fc">调色板颜色数</span></div>
+                              <div class="f g-vol" style="--b:4" title="biClrImportant · 0x32 · 4 B · 重要颜色数 = 0">
+                                <span class="fo">0x32<span class="fsz">4 B</span></span><b class="fn">biClrImp</b><span class="fv">0</span>
+                              <span class="fc">重要颜色数</span></div>
+                            </div>
+
+                            <div class="stat-cap"><b>hexdump · BMP 头 54 B</b><span>0x00–0x35 · 像素从 0x36 开始</span></div>
+                            <div class="hexline">
+                              <div class="hb key" style="--c:var(--bmp);--crgb:var(--bmp-rgb);--b:2"><span>0x00</span><b>42 4d</b></div>
+                              <div class="hb" style="--c:var(--bmp);--crgb:var(--bmp-rgb);--b:4"><span>0x02</span><b>2e cf 0f 00</b></div>
+                              <div class="hb" style="--c:var(--rail);--crgb:var(--rail-rgb);--b:4"><span>0x06</span><b>00 00 00 00</b></div>
+                              <div class="hb key" style="--c:var(--bmp);--crgb:var(--bmp-rgb);--b:4"><span>0x0A</span><b>36 00 00 00</b></div>
+                              <div class="hb" style="--c:var(--bmp);--crgb:var(--bmp-rgb);--b:4"><span>0x0E</span><b>28 00 00 00</b></div>
+                              <div class="hb key" style="--c:var(--bmp);--crgb:var(--bmp-rgb);--b:4"><span>0x12</span><b>02 02 00 00</b></div>
+                              <div class="hb key" style="--c:var(--bmp);--crgb:var(--bmp-rgb);--b:4"><span>0x16</span><b>9f 02 00 00</b></div>
+                              <div class="hb" style="--c:var(--bmp);--crgb:var(--bmp-rgb);--b:4"><span>0x1A</span><b>01 00 18 00</b></div>
+                              <div class="hb" style="--c:var(--bmp);--crgb:var(--bmp-rgb);--b:4"><span>0x1E</span><b>00 00 00 00</b></div>
+                              <div class="hb" style="--c:var(--bmp);--crgb:var(--bmp-rgb);--b:4"><span>0x22</span><b>f8 ce 0f 00</b></div>
+                              <div class="hb" style="--c:var(--bmp);--crgb:var(--bmp-rgb);--b:4"><span>0x26</span><b>c4 0e 00 00</b></div>
+                              <div class="hb" style="--c:var(--bmp);--crgb:var(--bmp-rgb);--b:4"><span>0x2A</span><b>c4 0e 00 00</b></div>
+                              <div class="hb" style="--c:var(--bmp);--crgb:var(--bmp-rgb);--b:4"><span>0x2E</span><b>00 00 00 00</b></div>
+                              <div class="hb" style="--c:var(--bmp);--crgb:var(--bmp-rgb);--b:4"><span>0x32</span><b>00 00 00 00</b></div>
+                            </div>
+
+                            <p class="subnote">
+                              <code>bfOffBits = 0x36 = 54</code>，其前正好是 14 + 40 字节头；24-bit 像素每像素 3 B（B G R），
+                              行宽 <code>stride = ((biWidth × 3 + 3) / 4) × 4</code>，<code>biHeight &gt; 0</code> 时自下而上存储。
+                            </p>
+                          </div>
+                        </div>
+
+                        <!-- 像素簇 -->
+                        <ol class="children">
+                          <li class="item" style="--c:var(--pix);--crgb:var(--pix-rgb)">
+                            <div class="bar">
+                              <div class="bar-top">
+                                <span class="addr">簇 5482</span>
+                                <span class="dot" aria-hidden="true"></span>
+                                <span class="name">像素数据</span>
+                                <span class="meta">0x158C000 · 4 KiB</span>
+                              </div>
+                              <p class="desc">BMP 文件的第 2 个簇，物理上紧接首簇。</p>
+                              <div class="chips">
+                                <span class="chip"><b>FAT[5481]</b><span>→ 5482</span></span>
+                                <span class="chip"><b>内容</b><span>B G R 三元组</span></span>
+                              </div>
+                            </div>
+
+                            <ol class="children">
+                              <li class="item" style="--c:var(--pix);--crgb:var(--pix-rgb)">
+                                <div class="bar">
+                                  <div class="bar-top">
+                                    <span class="addr">簇 5483</span>
+                                    <span class="dot" aria-hidden="true"></span>
+                                    <span class="name">像素数据</span>
+                                    <span class="meta">0x158D000 · 4 KiB</span>
+                                  </div>
+                                  <p class="desc">BMP 文件的第 3 个簇；后续簇依 FAT 链继续排列。</p>
+                                  <div class="chips">
+                                    <span class="chip"><b>FAT[5482]</b><span>→ 5483</span></span>
+                                    <span class="chip"><b>内容</b><span>B G R 三元组</span></span>
+                                  </div>
+                                </div>
+
+                                <ol class="children">
+                                  <li class="item ghost" style="--c:var(--rail);--crgb:var(--rail-rgb)">
+                                    <div class="bar">
+                                      <div class="bar-top">
+                                        <span class="addr">簇 …</span>
+                                        <span class="dot" aria-hidden="true"></span>
+                                        <span class="name">直到链尾</span>
+                                        <span class="meta">0x0FFFFFFF · EOC</span>
+                                      </div>
+                                      <p class="desc">最后一个像素簇的 FAT 表项为 <code>0x0FFFFFFF</code>，文件结束。</p>
+                                    </div>
+                                  </li>
+                                </ol>
+                              </li>
+                            </ol>
+                          </li>
+                        </ol>
+                      </li>
+                    </ol>
+                  </li>
+                </ol>
+              </li>
+
+            </ol>
+          </div>
+        </li>
+
+      </ol>
+    </div>
+
+    <!-- ===== 页脚 ===== -->
+    <footer class="foot">
+      <p><b>读法</b>　每条 = 一个区域或簇；左侧色条 = 类别，块内等宽字 = 偏移 / 字段。字段条的宽度按字节数近似分配，1–2 B 的小字段加宽到可读尺寸。</p>
+      <p><b>省略</b>　簇 X 与簇 5481 之间的空闲 / 其他簇未画出；整卷条带宽度为示意，绝对位置以偏移标注为准。</p>
+      <p><b>来源</b>　FAT 的 <code>00004000</code> hexdump、目录项的 <code>00025b20</code> hexdump 与 BMP 头的 54 B 取自参考镜像 / 实验页；卷序列号、卷标为 <code>mkfs.fat</code> 典型值。文档中目录项大小（489270 B）与 BMP 头 <code>bfSize</code>（1,036,590 B）来自不同示例镜像，仅作字段演示，实际以自己镜像的 hexdump 为准。</p>
+      <p><b>换算</b>　<code>簇 N 偏移 = 0x24000 + (N − 2) × 0x1000</code>　<code>0x1569 = 5481</code>　<code>簇 5481 偏移 = 0x158B000</code></p>
+    </footer>
+
+  </section>
+</main>
+
+<script>
+  (function () {
+    var root = document.documentElement;
+    var btn  = document.getElementById('themeBtn');
+    var mq   = window.matchMedia('(prefers-color-scheme: dark)');
+
+    function effective() {
+      return root.dataset.theme || (mq.matches ? 'dark' : 'light');
+    }
+    function render() {
+      var dark = effective() === 'dark';
+      btn.textContent = dark ? '☀ 浅色' : '☾ 深色';
+      btn.setAttribute('aria-label', dark ? '切换到浅色主题' : '切换到深色主题');
+    }
+    btn.addEventListener('click', function () {
+      root.dataset.theme = effective() === 'dark' ? 'light' : 'dark';
+      render();
+    });
+    if (mq.addEventListener) mq.addEventListener('change', render);
+    render();
+  })();
+</script>
+
+</body>
+</html>

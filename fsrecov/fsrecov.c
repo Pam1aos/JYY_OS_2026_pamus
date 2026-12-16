@@ -8,10 +8,25 @@
 #include <sys/mman.h>
 #include "fat32.h"
 
+typedef struct RecovDir{
+	char name[256];
+	u32 first_cluster;
+	u32 size;
+}recovdir;
+
+typedef struct BMPFile{
+	u32 clusterl
+	u32 width;
+	u32 height;
+	u16 bpp;
+	u32 off_bits;
+	u32 bmp_size;
+}bmpfile;
+
 void *map_disk(const char *fname);
 
 
-void parese_dir(struct fat32dent *dir_start)
+void parse_dent(struct fat32dent *dent){
 		/*
 	u8  DIR_Name[11] = dir_start->DIR_Name;
 	u8  DIR_Attr = dir_start->DIR_Attr;
@@ -26,28 +41,89 @@ void parese_dir(struct fat32dent *dir_start)
 	u16 DIR_FstClusLO = dir_start->DIR_FstClusLO;
 	u32 DIR_FileSize = dir_start->DIR_FileSize;
 	 */
+//	if (strcmp(dent->DIR_Name == "DCIM"))
+	if()
 
-	if (strcmp(dir_start->DIR_Name == "DCIM"))
 
 	return;
+}
+
+int is_page_zero(u8*page){
+	return -1;
+}
+
+static int dir_attr[7]={0x01,0x02,0x04,0x08,0x10,0x20,0x0f};
+
+int randtest_Dir(u8 *page){
+	for (int i = 0; i < 5; ++i) {
+		int rand_num = ((rand()+78)/11)%4096;
+		//0x01 只读、0x02 隐藏、0x04 系统、0x08 卷标、0x10 目录、0x20 归档、0x0F 长文件名
+		for (int j = 0; j < 7; ++j) {
+			if(page[rand_num]!=dir_attr[i]){
+				return -1;
+			}
+		}
+	}
+	return 1;
+}
+
+void parse_BMP(u8 *page){
+
+}
+
+void parse_DCIMDir(u8*page){
+
+}
+
+
+void parse_page(u8* page){
+	if(page[0]==0x00 && page[1]	==0 &&is_page_zero(page)){
+		return;
+	}
+
+
+	if((char)page[0]=='.'){
+		parse_DCIMDir(page);
+	}else if(randtest_Dir(page)){
+		parse_DCIMDir(page);
+	}
+
+
+	if(page[0]==0x42 && page[1]==0x4d){
+		parse_BMP(page);
+		return;
+	}
+
+	return 1;
 }
 
 void frevoc(struct fat32hdr*hdr){
 	u32 FAT1_start = hdr->BPB_RsvdSecCnt * hdr->BPB_BytsPerSec;
 	u32 FAT2_start = FAT1_start + hdr->BPB_FATSz32*hdr->BPB_BytsPerSec;
-	u32 data_sect_start = (hdr->BPB_RsvdSecCnt +hdr->BPB_FATSz32 *2)*hdr->BPB_BytsPerSec;
+	u32 data_sect = (hdr->BPB_RsvdSecCnt +hdr->BPB_FATSz32 *hdr->BPB_NumFATs)*hdr->BPB_BytsPerSec;
+	u32 data_sect_start = (u8*)hdr+data_sect_start;
 
 	u32 root_cluster = hdr->BPB_RootClus;
-	u32 root_offset = data_sect_start + (root_cluster -2)*4096;
+	u32 root_dir_offset = data_sect_start + (root_cluster -2)*4096;
 
-	u32 len = (hdr->BPB_TotSec32 -hdr->BPB_FATSz32*2-32)* hdr->BPB_BytsPerSec;
-	for (int i = 0; i < len; i+=4096) {
-		for (int j = 0; j < 128; ++j) {
-			parese_dir((struct fat32dent*)(root_offset+i+j*32));
+	u32 data_sec_size= (hdr->BPB_TotSec32 -hdr->BPB_FATSz32*hdr->BPB_NumFATs-hdr->BPB_RsvdSecCnt)* hdr->BPB_BytsPerSec;
+	u32 page_size = (hdr->BPB_BytsPerSec*hdr->BPB_SecPerClus);
+	u32 pages = data_sec_size/page_size;
+	u32 blocks_per_page = page_size/sizeof (struct fat32dent);
+	u32 block_size = sizeof (struct fat32dent);
+
+	for (u32 i= 0; i < pages; i++) {
+		u8 * cur_page = data_sect_start+ i*page_size;
+
+//		if(!is_dir_cluster(cur_page))
+//			continue;
+
+		parse_page(cur_page);
+
+		for (int j = 0; j < blocks_per_page; ++j) {
+			parse_dent((struct fat32dent*)(cur_page+j*block_size));
 		}
 	}
-
-
 
 }
 

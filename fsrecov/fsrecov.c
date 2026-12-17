@@ -15,7 +15,7 @@ typedef struct RecovDir{
 }recovdir;
 
 typedef struct BMPFile{
-	u32 clusterl
+	u32 cluster;
 	u32 width;
 	u32 height;
 	u16 bpp;
@@ -48,63 +48,175 @@ void parse_dent(struct fat32dent *dent){
 	return;
 }
 
-int is_page_zero(u8*page){
-	return -1;
-}
-
+enum page_type_enum{empty_page,bmp_head_page,dir_page,data_page};
 static int dir_attr[7]={0x01,0x02,0x04,0x08,0x10,0x20,0x0f};
 
+
+int is_zeo_page(u8*page){
+	for (int i = 0; i < 4096; ++i) {
+		if (page[i]==0x00){
+			return 0;
+		}
+	}
+	return 1;
+}
+
+int is_dir_page(u8*page){
+//	if((page[0]=='.'&&page[11]==0x10)||(page[32]=='.'&&page[33]=='.'&&page[43]==0x10)) {
+//		return 1;
+//	}
+	int valid=0;
+
+	for (int i = 0; i < 128; ++i) {
+		const struct fat32dent *block = (struct fat32dent*)(page+i*32);
+		if(block->DIR_Name[0]==0x00) break;
+		if(block->DIR_Name[0]==0xE5){
+			continue;
+		}
+		
+		u8 attr =block[11];
+		if(attr==0x0F){
+			valid++;
+			continue;
+		}
+		
+		if(attr&0xC0){
+			continue;
+		}
+		
+		int flag=1;
+		for (int j = 0; j < 11; ++j) {
+			if(block[j]<0x20 ||block[j]>0x7E){
+				flag=0;
+				break;
+			}
+		}
+		if (!flag)continue;
+		
+		if(block[20]!-0)continue;
+		valid++;
+	}
+	
+	return valid>=2;
+}
+
+
+/*
 int randtest_Dir(u8 *page){
-	for (int i = 0; i < 5; ++i) {
-		int rand_num = ((rand()+78)/11)%4096;
+	for (int i = 0; i < 20; ++i) {
+		int rand_num = ((rand()+78+i)/11)%4096;
 		//0x01 只读、0x02 隐藏、0x04 系统、0x08 卷标、0x10 目录、0x20 归档、0x0F 长文件名
 		for (int j = 0; j < 7; ++j) {
-			if(page[rand_num]!=dir_attr[i]){
-				return -1;
+			if(page[rand_num]==dir_attr[j]){
+				continue;
 			}
 		}
 	}
 	return 1;
 }
 
-void parse_BMP(u8 *page){
 
+int check_Dir(u8*page,u32 clusetrs){
+	for (int i = 0; i < 11; ++i) {
+		u8*offset_asc = (page[i]);
+		if (offset_asc<0x20 || offset_asc>0x7E){
+			return 0;
+		}
+	}
+	u8* offset_FstClusHI = (u8*)(&page[20]);
+	u8* offset_FstClusLO = (u8*)(&page[26]);
+
+	if(offset_FstClusHI !=0 || offset_FstClusLO!=0 ){
+		if (offset_FstClusHI<2 || offset_FstClusHI>2+clusetrs-1 || offset_FstClusLO<2 || offset_FstClusLO>2+clusetrs-1){
+			return -1;
+		}
+	}
+
+	return 1;
+}
+*/
+
+/*
+6.2 BITMAPFILEHEADER（14 字节）
+偏移	大小	字段	本例值	含义
+0	2	bfType	42 4D（"BM"）	文件类型魔数
+2	4	bfSize	0x000FCF2E	整个文件大小（字节）
+6	2	bfReserved1	0	保留
+8	2	bfReserved2	0	保留
+10	4	bfOffBits	0x36 = 54	像素数据起始偏移
+6.3 BITMAPINFOHEADER（40 字节）
+偏移	大小	字段	本例值	含义
+14	4	biSize	40	本结构大小
+18	4	biWidth	514	宽度（像素），有符号
+22	4	biHeight	671	高度（像素），有符号；正数=自下而上
+26	2	biPlanes	1	平面数，恒为 1
+28	2	biBitCount	24	每像素位数（24 = 3 字节）
+30	4	biCompression	0	压缩方式，0=不压缩
+34	4	biSizeImage	0x000FCEF8	像素数据大小（可为 0）
+38	4	biXPelsPerMeter	3780	水平分辨率
+42	4	biYPelsPerMeter	3780	垂直分辨率
+46	4	biClrUsed	0	调色板颜色数（24-bit 为 0）
+50	4	biClrImportant	0	重要颜色数（0=全部）
+  */
+void parse_BMP(u8 *page){
+	
 }
 
 void parse_DCIMDir(u8*page){
 
 }
 
+void parse_DATA(u8*page){
 
-void parse_page(u8* page){
-	if(page[0]==0x00 && page[1]	==0 &&is_page_zero(page)){
-		return;
+}
+
+
+
+int page_type(u8* page,u32 clusters){
+	if(is_zeo_page(page)){
+		return empty_page;
 	}
-
-
-	if((char)page[0]=='.'){
-		parse_DCIMDir(page);
-	}else if(randtest_Dir(page)){
-		parse_DCIMDir(page);
-	}
-
 
 	if(page[0]==0x42 && page[1]==0x4d){
-		parse_BMP(page);
-		return;
+		return bmp_head_page;
 	}
 
-	return 1;
+//	if((page[0]=='.'&&page[11]==0x10)||(page[32]=='.'&&page[33]=='.'&&page[43]==0x10)){
+//		return root_dir_page;
+//	}else if(randtest_Dir(page)&&check_Dir(page,clusters)){
+//		return dir_page;
+//	}
+	if(is_dir_page(page)){
+		return dir_page;
+	}
+
+	return data_page;
+}
+
+void parse_page(int page_type,u8*page){
+	switch (page_type) {
+		case empty_page:break;
+		case bmp_head_page:
+			parse_BMP(page);
+			break;
+		case dir_page:
+			parse_DCIMDir(page);
+			break;
+		case data_page:
+			parse_DATA(page);
+			break;
+	}
+	return;
 }
 
 void frevoc(struct fat32hdr*hdr){
 	u32 FAT1_start = hdr->BPB_RsvdSecCnt * hdr->BPB_BytsPerSec;
 	u32 FAT2_start = FAT1_start + hdr->BPB_FATSz32*hdr->BPB_BytsPerSec;
 	u32 data_sect = (hdr->BPB_RsvdSecCnt +hdr->BPB_FATSz32 *hdr->BPB_NumFATs)*hdr->BPB_BytsPerSec;
-	u32 data_sect_start = (u8*)hdr+data_sect_start;
-
-	u32 root_cluster = hdr->BPB_RootClus;
-	u32 root_dir_offset = data_sect_start + (root_cluster -2)*4096;
+	u32 data_sect_start = (u8*)hdr+data_sect;
+//
+//	u32 root_cluster = hdr->BPB_RootClus;
+//	u32 root_dir_offset = data_sect_start + (root_cluster -2)*4096;
 
 	u32 data_sec_size= (hdr->BPB_TotSec32 -hdr->BPB_FATSz32*hdr->BPB_NumFATs-hdr->BPB_RsvdSecCnt)* hdr->BPB_BytsPerSec;
 	u32 page_size = (hdr->BPB_BytsPerSec*hdr->BPB_SecPerClus);
@@ -113,16 +225,15 @@ void frevoc(struct fat32hdr*hdr){
 	u32 block_size = sizeof (struct fat32dent);
 
 	for (u32 i= 0; i < pages; i++) {
-		u8 * cur_page = data_sect_start+ i*page_size;
+		u8 * cur_page = data_sect_start+ (u64)i*page_size;
 
 //		if(!is_dir_cluster(cur_page))
 //			continue;
 
-		parse_page(cur_page);
+		int page_type =  page_type(cur_page);
 
-		for (int j = 0; j < blocks_per_page; ++j) {
-			parse_dent((struct fat32dent*)(cur_page+j*block_size));
-		}
+		parse_page(page_type);
+
 	}
 
 }

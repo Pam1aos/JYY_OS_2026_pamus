@@ -64,10 +64,10 @@ static int dir_attr[7]={0x01,0x02,0x04,0x08,0x10,0x20,0x0f};
 int is_zero_page(u8*page){
 	for (int i = 0; i < 4096; ++i) {
 		if (page[i]==0x00){
-			return 1;
+			return 0;
 		}
 	}
-	return 0;
+	return 1;
 }
 
 int is_dir_page(u8*page){
@@ -95,14 +95,14 @@ int is_dir_page(u8*page){
 		
 		int flag=1;
 		for (int j = 0; j < 11; ++j) {
-			if(block->DIR_Name[j]<0x20 ||block->DIR_FstClusHI>0x7E){
+			if(block->DIR_Name[j]<0x20 ||block->DIR_Name[j]>0x7E){
 				flag=0;
 				break;
 			}
 		}
 		if (!flag)continue;
 		
-		if(block[20]!-0)continue;
+		if(block->DIR_FstClusHI!=0)continue;
 		valid++;
 	}
 	
@@ -253,73 +253,156 @@ void parse_BMP(u8 *page,u32 page_offset){
 
  */
 
-/*
-void fun(u32 *cur_block,u32 i,char *tmp_name){
-
-	int check_sum = cur_block[13];
-
-	if(cur_block[11]==0x20){
-		struct fat32dent*cur_dent = cur_block;
-		u32 tmp_size=cur_dent->DIR_FileSize;
-		u32 tmp_first_cluster;
-		u32 cluster_LO =cur_dent->DIR_FstClusLO;
-		u32 cluster_HI =cur_dent->DIR_FstClusHI;
-		tmp_first_cluster = cluster_LO |(cluster_HI<<16);
-
-		dirfile[dirfile_cnt].size=tmp_size;
-		dirfile[dirfile_cnt].first_cluster=tmp_first_cluster;
-		for (int j = 0; j < 12; ++j) {
-			if (j==8) sprintf(dirfile[dirfile_cnt].name,"%c",'.');
-			sprintf(dirfile[dirfile_cnt].name,"%c",cur_dent->DIR_Name[i]);
-		}
-		sprintf();
-		dirfile_cnt++;
-		i++;
+void fun(u8*page,int*idx,char *tmp_name){
+	if(*idx>=128){
 		return;
 	}
 
-	if(cur_block[11]==0x0F){
-		for (int j = 0; j < 14; ++j) {
-			if(cur_block[j]!=0x00){
-				if (j<5) sprintf(tmp_name,"%c",cur_block[j+1]);
-				if (j>=5 &&j<11) sprintf(tmp_name,"%c",cur_block[j+14]);
-				if (j>=11)sprintf( tmp_name,"%c",cur_block[j+28]);
-			}else{
-				break;
-			}
-		}
-		i++;
-		fun(page,cur_block+32*i,&i,tmp_name);
+	struct fat32dent*cur_dent=(struct fat32dent*)(page+(*idx)*32);
+
+	if(cur_dent->DIR_Name[0]==0x00){
+		return;
+	}
+
+	if(cur_dent->DIR_Name[0]==0xE5){
+		(*idx)++;
+		return;
 	}
 
 
+	if(cur_dent->DIR_Attr==0x0F){
+		char tmp_arr[14];
+		int arr_len=0;
+		u8* b=(u8*)cur_dent;
+
+		for (int j = 0; j < 13; ++j) {
+			u16 ch;
+			if (j<5) {
+				memcpy(&ch,b+1+2*j,sizeof ch);
+			}else if(j<11){
+				memcpy(&ch,b+14+2*(j-5),sizeof ch);
+			}else{
+				memcpy(&ch,b+28+2*(j-11),sizeof ch);
+			}
+
+			if(ch==0x0000){
+				break;
+			}
+			if(ch==0xFFFF){
+				continue;
+			}
+
+			tmp_arr[arr_len++]=(char )ch;
+		}
+		tmp_arr[arr_len]='\0';
+
+		char merged[256];
+		snprintf(merged,sizeof(merged),"%s%s",tmp_arr,tmp_name );
+		strcpy(tmp_name,merged);
+
+		(*idx)++;
+		fun(page,idx,tmp_name);
+		return;
+	}
+
+	if(cur_dent->DIR_Attr &0x10){
+		(*idx)++;
+		return;
+	}
+
+	if(cur_dent->DIR_Attr & 0x08){
+		(*idx)++;
+		return;
+	}
+
+
+	if(cur_dent->DIR_Attr&0x20){
+		u32 tmp_size=cur_dent->DIR_FileSize;
+		u32 tmp_first_cluster;
+		u32 cluster_LO =(u32)cur_dent->DIR_FstClusLO;
+		u32 cluster_HI =(u32)cur_dent->DIR_FstClusHI;
+		tmp_first_cluster = cluster_LO |(cluster_HI<<16);
+
+		if(tmp_name[0]=='\0'){
+			int len=0;
+			for(int i=0;i<8 && cur_dent->DIR_Name[i]!=' ';i++)
+				tmp_name[len++]=(char )cur_dent->DIR_Name[i];
+
+			int extra =0;
+			for(int i=8;i<11 && cur_dent->DIR_Name[i]!=' ';i++)
+				extra++;
+
+			if(extra>0){
+				tmp_name[len++]='.';
+				for(int j=8;j<8+extra;j++){
+					tmp_name[len++]=cur_dent->DIR_Name[j];
+				}
+			}
+
+			tmp_name[len]='\0';
+		}
+
+		dirfile[dirfile_cnt].size=tmp_size;
+		dirfile[dirfile_cnt].first_cluster=tmp_first_cluster;
+
+		strcpy(dirfile[dirfile_cnt].name,tmp_name);
+		dirfile_cnt++;
+
+
+//		for (int j = 0; j < 12; ++j) {
+//			if (j==8) sprintf(dirfile[dirfile_cnt].name,"%c",'.');
+//			sprintf(dirfile[dirfile_cnt].name,"%c",cur_dent->DIR_Name[i]);
+//		}
+		(*idx)++;
+		return;
+	}
+
+	(*idx)++;
 }
-*/
+
+
 
 void parse_DCIMDir(u8*page){
 	for (int i = 0; i < 128; ) {
-		u32* cur_block =page+32*i;
+		struct fat32dent* cur_block =(struct fat32dent*)(page+32*i);
 
-		if (cur_block[0]=='.'||(cur_block[0]=='.'&&cur_block[1]=='.'))
+		if(cur_block->DIR_Name[0]==0x00)
+			break;
+
+		if(cur_block->DIR_Name[0]==0xE5){
+			i++;
 			continue;
-
-		if(cur_block[11]==0x20){
-			struct fat32dent*cur_dent = cur_block;
-			u32 tmp_size=cur_dent->DIR_FileSize;
-			u32 tmp_first_cluster;
-			u32 cluster_LO =cur_dent->DIR_FstClusLO;
-			u32 cluster_HI =cur_dent->DIR_FstClusHI;
-			tmp_first_cluster = cluster_LO |(cluster_HI<<16);
-
-			dirfile[dirfile_cnt].size=tmp_size;
-			dirfile[dirfile_cnt].first_cluster=tmp_first_cluster;
-			for (int j = 0; j < 12; ++j) {
-				sprintf(dirfile[dirfile_cnt].name+i,"%c",cur_dent->DIR_Name[i]);
-			}
-			sprintf();
-			dirfile_cnt++;
-			return;
 		}
+
+		if(cur_block->DIR_Attr==0x0F){
+			char  tmp_name[256]="";
+			fun(page,&i,tmp_name);
+			continue;
+		}
+
+		if(cur_block->DIR_Attr&0x10){
+			i++;
+			continue;
+		}
+
+		if (cur_block->DIR_Attr&0x08){
+			i++;
+			continue;
+		}
+
+
+
+		if (cur_block->DIR_Attr&0x20){
+			char tmp_name[256]="";
+			fun(page,&i,tmp_name);
+			continue;
+		}
+
+		i++;
+
+//		if (cur_block[0]=='.'||(cur_block[0]=='.'&&cur_block[1]=='.'))
+//			continue;
+
 //
 //		char tmp_name[256]={0};
 //		fun(cur_block,&i,tmp_name);
@@ -331,7 +414,7 @@ void parse_DCIMDir(u8*page){
 //}
 
 
-int page_type(u8* page){
+int page_classify(u8* page){
 	if(is_zero_page(page)){
 		return empty_page;
 	}
@@ -368,11 +451,52 @@ void parse_page(int page_type,u8* page,u32 i){
 	return;
 }
 
-void frevoc(struct fat32hdr*hdr){
+void recov_f_struct(u8* data_sect_start){
+	for (int i = 0; i < dirfile_cnt; ++i){
+		DIRFILE * cur_dirfile=dirfile[i];
+
+		for (int j = 0; j < bmpfile_cnt; ++j) {
+			BMPFile *cur_bmpfile=bmpFile[j];
+
+			if(cur_dirfile->first_cluster==cur_bmpfile.cluster){
+				u32 cur_bmpsize =  cur_dirfile->size;
+				cur_dirfile->name;
+
+
+				char path[] = "/tmp/tmp-XXXXXX";
+				int fd = mkstemp(path);
+
+				if(fd<0){
+					perror("mkstemp");
+					close(fd);
+					return false;
+				}
+
+				u32 offset = 0;
+				while (offset<cur_bmpsize){
+					u32 n = write(fd,data_sect_start+offset,cur_bmpsize-offset);
+					offset+=n;
+				}
+				fclose(fd);
+
+				FILE *fp=popen("sha1sum /tmp/tmp-XXXXXX", "r");
+				if (fp){
+					fscanf(fp,"%s",sha1);
+					pclose(fp);
+				}
+				unlink(path);
+
+			}
+		}
+	}
+}
+
+
+void frecov(struct fat32hdr*hdr){
 	u32 FAT1_start = hdr->BPB_RsvdSecCnt * hdr->BPB_BytsPerSec;
 	u32 FAT2_start = FAT1_start + hdr->BPB_FATSz32*hdr->BPB_BytsPerSec;
 	u32 data_sect = (hdr->BPB_RsvdSecCnt +hdr->BPB_FATSz32 *hdr->BPB_NumFATs)*hdr->BPB_BytsPerSec;
-	u32 data_sect_start = (u8*)hdr+data_sect;
+	u8* data_sect_start = (u8*)hdr+data_sect;
 //
 //	u32 root_cluster = hdr->BPB_RootClus;
 //	u32 root_dir_offset = data_sect_start + (root_cluster -2)*4096;
@@ -388,10 +512,15 @@ void frevoc(struct fat32hdr*hdr){
 
 //		if(!is_dir_cluster(cur_page))
 //			continue;
-		int page_type =  page_type(cur_page);
+		int page_type =  page_classify(cur_page);
 
 		parse_page(page_type,cur_page,i+2);
+
 	}
+
+	recov_f_struct(data_sect_start);
+
+
 
 }
 
@@ -408,10 +537,8 @@ int main(int argc, char *argv[]) {
     // map disk image to memory
     struct fat32hdr *hdr = map_disk(argv[1]);
 
-
     // TODO: frecov
 	frecov(hdr);
-
 
     // file system traversal
     munmap(hdr, hdr->BPB_TotSec32 * hdr->BPB_BytsPerSec);

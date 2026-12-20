@@ -7,7 +7,10 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include "fat32.h"
+#include <errno.h>
 
+/* [新增] fat32.h 只 typedef 了 u8/u16/u32，没有 u64；地址计算需要 64 位 */
+typedef uint64_t u64;
 
 #define FILE_LEN 2048
 
@@ -32,6 +35,8 @@ static BMPFile bmpFile[FILE_LEN];
 static int bmpfile_cnt=0;
 static DIRFILE dirfile[FILE_LEN];
 static int dirfile_cnt=0;
+/* [新增] 数据区簇数（= pages）。is_dir_page / fun 校验首簇范围要用到 */
+static u32 g_nclusters=0;   /* 数据区簇数（= pages），供目录页校验用 */
 
 void *map_disk(const char *fname);
 
@@ -63,7 +68,7 @@ static int dir_attr[7]={0x01,0x02,0x04,0x08,0x10,0x20,0x0f};
 
 int is_zero_page(u8*page){
 	for (int i = 0; i < 4096; ++i) {
-		if (page[i]==0x00){
+		if (page[i]!=0x00){
 			return 0;
 		}
 	}
@@ -71,28 +76,40 @@ int is_zero_page(u8*page){
 }
 
 int is_dir_page(u8*page){
-//	if((page[0]=='.'&&page[11]==0x10)||(page[32]=='.'&&page[33]=='.'&&page[43]==0x10)) {
-//		return 1;
-//	}
 	int valid=0;
+	int nshort=0;       /* [新增] 合法短名项数 */
+	int pending_lfn=0;  /* [新增] 前面是否见过一个合法的 LFN 项 */
 
 	for (int i = 0; i < 128; ++i) {
 		const struct fat32dent *block = (struct fat32dent*)(page+i*32);
 		if(block->DIR_Name[0]==0x00) break;
-		
+
 		if(block->DIR_Name[0]==0xE5){
+			pending_lfn=0;   /* [新增] 删除项会打断 LFN 组 */
 			continue;
 		}
-		
+
 		u8 attr =block->DIR_Attr;
-		if(attr==0x0F){
-			valid++;
+		if (attr == 0x0F) {
+			/* [新增] 原来只看 attr==0x0F 就 valid++，像素页随机字节很容易撞上；
+			   现在校验 LFN 自己的字段：ord 序号、type、first cluster 字段 */
+			const u8 *p = (const u8 *)block;
+			u8 ord = p[0];
+			if ((ord & 0x1F) >= 1 && (ord & 0x1F) <= 20 &&
+				(ord & 0x20) == 0 &&
+				p[12] == 0 &&              /* type == 0 */
+				p[26] == 0 && p[27] == 0)  /* first cluster 字段 == 0 */
+				pending_lfn = 1;
+			else
+				pending_lfn = 0;
 			continue;
 		}
+
 		if(attr&0xC0){
+			pending_lfn=0;   /* [新增] 非法项清空配对状态 */
 			continue;
 		}
-		
+
 		int flag=1;
 		for (int j = 0; j < 11; ++j) {
 			if(block->DIR_Name[j]<0x20 ||block->DIR_Name[j]>0x7E){
@@ -100,13 +117,29 @@ int is_dir_page(u8*page){
 				break;
 			}
 		}
-		if (!flag)continue;
-		
-		if(block->DIR_FstClusHI!=0)continue;
+		if (!flag){
+			pending_lfn=0;   /* [新增] 名字不是可打印 ASCII，不是合法目录项 */
+			continue;
+		}
+
+		/* [新增] 原来只检查 DIR_FstClusHI != 0，没检查低 16 位和范围；
+		   现在把 HI/LO 合成完整的首簇号再做范围校验 */
+		u32 first = ((u32)block->DIR_FstClusHI << 16) | block->DIR_FstClusLO;
+		if (first != 0 && (first < 2 || first >= 2 + g_nclusters)){
+			pending_lfn=0;
+			continue;
+		}
+
+		/* [新增] 计数合法短名项；LFN 后面跟短名才额外加分 */
+		nshort++;
 		valid++;
+		if (pending_lfn) valid++;
+		pending_lfn=0;
 	}
-	
-	return valid>=2;
+
+	/* [新增] 原来只有 valid>=2，纯 LFN 随机撞上也能过；
+	   现在要求至少有 1 个合法短名项，且总数 >= 2 */
+	return valid>=2 && nshort>=1;
 }
 
 //int calcu_cluster_offset(*page)
@@ -205,6 +238,8 @@ void parse_BMP(u8 *page,u32 page_offset){
 	if (tmp_offbits<54 ||tmp_offbits>tmp_bfsize)return;
 	if (tmp_bfsize<54)return;
 
+	/* [新增] 防止 bmpFile[] 越界（真实镜像中误判出的 BM 页可能很多） */
+	if (bmpfile_cnt >= FILE_LEN) return;
 
 	bmpFile[bmpfile_cnt].cluster=tmp_cluster;
 	bmpFile[bmpfile_cnt].bfsize=tmp_bfsize;
@@ -317,11 +352,32 @@ void fun(u8*page,int*idx,char *tmp_name){
 
 
 	if(cur_dent->DIR_Attr&0x20){
+		/* [修改] 原来名字非法时直接 return，没有 (*idx)++，
+		   外层 parse_DCIMDir 会反复处理同一项（可能死循环） */
+		for (int k = 0; k < 11; k++) {
+			if (cur_dent->DIR_Name[k] < 0x20 || cur_dent->DIR_Name[k] > 0x7E) {
+				(*idx)++;
+				return;
+			}
+		}
+
 		u32 tmp_size=cur_dent->DIR_FileSize;
 		u32 tmp_first_cluster;
 		u32 cluster_LO =(u32)cur_dent->DIR_FstClusLO;
 		u32 cluster_HI =(u32)cur_dent->DIR_FstClusHI;
 		tmp_first_cluster = cluster_LO |(cluster_HI<<16);
+
+		/* [新增] 首簇号范围校验 */
+		if (tmp_first_cluster != 0 &&
+		    (tmp_first_cluster < 2 || tmp_first_cluster >= 2 + g_nclusters)) {
+			(*idx)++;
+			return;
+		}
+		/* [新增] 防止 dirfile[] 越界 */
+		if (dirfile_cnt >= FILE_LEN) {
+			(*idx)++;
+			return;
+		}
 
 		if(tmp_name[0]=='\0'){
 			int len=0;
@@ -451,41 +507,78 @@ void parse_page(int page_type,u8* page,u32 i){
 	return;
 }
 
-void recov_f_struct(u8* data_sect_start){
+void recov_f_struct(u8* data_sect_start,u32 page_size){
 	for (int i = 0; i < dirfile_cnt; ++i){
-		DIRFILE * cur_dirfile=dirfile[i];
+		DIRFILE * cur_dirfile=&dirfile[i];
 
 		for (int j = 0; j < bmpfile_cnt; ++j) {
-			BMPFile *cur_bmpfile=bmpFile[j];
+			BMPFile *cur_bmpfile=&bmpFile[j];
 
-			if(cur_dirfile->first_cluster==cur_bmpfile.cluster){
+			if(cur_dirfile->first_cluster==cur_bmpfile->cluster){
 				u32 cur_bmpsize =  cur_dirfile->size;
-				cur_dirfile->name;
 
+				/* [新增] 配对后先校验，避免垃圾 dirfile 引起越界读/卡死：
+				   1) 首簇在合法范围
+				   2) DIR_FileSize == bfSize
+				   3) 大小至少 54
+				   4) 从首簇到数据区末尾能放下 size 字节 */
+				if (cur_dirfile->first_cluster < 2 ||
+				    cur_dirfile->first_cluster >= 2 + g_nclusters)
+					continue;
+				if (cur_bmpsize != cur_bmpfile->bfsize)
+					continue;
+				if (cur_bmpsize < 54)
+					continue;
+				u64 max_bytes = (u64)(2 + g_nclusters - cur_dirfile->first_cluster) * page_size;
+				if ((u64)cur_bmpsize > max_bytes)
+					continue;
 
 				char path[] = "/tmp/tmp-XXXXXX";
 				int fd = mkstemp(path);
 
 				if(fd<0){
 					perror("mkstemp");
-					close(fd);
-					return false;
+					continue;
 				}
 
+				/* [修改] 用 u64 做指针偏移，避免 32 位乘法溢出 */
+				u8*src = data_sect_start+(u64)(cur_dirfile->first_cluster-2)*page_size;
 				u32 offset = 0;
 				while (offset<cur_bmpsize){
-					u32 n = write(fd,data_sect_start+offset,cur_bmpsize-offset);
-					offset+=n;
+					ssize_t n = write(fd, src + offset, cur_bmpsize - offset);
+					if (n < 0) {
+						if (errno == EINTR) continue;
+						break;              // 错误，别加负值
+					}
+					if (n == 0) break;
+					offset += (u32)n;
 				}
-				fclose(fd);
+				if (offset != cur_bmpsize) {
+					close(fd);
+					unlink(path);
+					continue;
+				}
 
-				FILE *fp=popen("sha1sum /tmp/tmp-XXXXXX", "r");
+				close(fd);
+
+
+				char path_arg[256];
+				snprintf(path_arg,sizeof path_arg,"sha1sum %s",path);
+
+				char sha1[64]="";
+				FILE *fp=popen(path_arg, "r");
 				if (fp){
-					fscanf(fp,"%s",sha1);
+					/* [修改] 读不到 40 字符哈希就清空，避免输出空 sha1 */
+					if (fscanf(fp,"%s",sha1) != 1) sha1[0]='\0';
 					pclose(fp);
 				}
 				unlink(path);
-
+				/* [修改] 只有拿到哈希才输出，防止打出 " 文件名" 这种无效行 */
+				if (sha1[0] != '\0') {
+					printf("%s %s\n",sha1,cur_dirfile->name);
+					fflush(stdout);
+				}
+				break;
 			}
 		}
 	}
@@ -504,10 +597,12 @@ void frecov(struct fat32hdr*hdr){
 	u32 data_sec_size= (hdr->BPB_TotSec32 -hdr->BPB_FATSz32*hdr->BPB_NumFATs-hdr->BPB_RsvdSecCnt)* hdr->BPB_BytsPerSec;
 	u32 page_size = (hdr->BPB_BytsPerSec*hdr->BPB_SecPerClus);
 	u32 pages = data_sec_size/page_size;
+	g_nclusters = pages;   /* [新增] 给 is_dir_page/fun 校验首簇范围用 */
 	u32 blocks_per_page = page_size/sizeof (struct fat32dent);
 	u32 block_size = sizeof (struct fat32dent);
 
 	for (u32 i= 0; i < pages; i++) {
+		/* [修改] (u64) 防止 i*page_size 在 32 位下溢出 */
 		u8 * cur_page = data_sect_start+ (u64)i*page_size;
 
 //		if(!is_dir_cluster(cur_page))
@@ -518,7 +613,7 @@ void frecov(struct fat32hdr*hdr){
 
 	}
 
-	recov_f_struct(data_sect_start);
+	recov_f_struct(data_sect_start,page_size);
 
 
 
